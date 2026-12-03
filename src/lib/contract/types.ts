@@ -18,7 +18,7 @@ export type BodyProfile = {
   isoBase: number;                // default 100
   isoMode: "auto" | "locked" | "capped";
   isoValue: number | null;        // required when isoMode = "locked"
-  isoMax: number | null;          // required when isoMode = "capped"
+  isoMax: number | null;          // user's ISO cap; null means ISO_CEILING_DEFAULT applies
 };
 
 export type SubjectMotion = "static" | "slow" | "walking" | "fast";
@@ -51,6 +51,12 @@ export const LIGHT_CONDITION_EV: Record<LightCondition, number> = {
 // and never written as a literal at a call site; read effectiveIsoCeiling().
 export const DEFAULT_ISO_CEILING = 6400;
 
+// The solver never exceeds this unless the user set a higher cap
+// themselves. 25600 is not a recommendation a beginner can use.
+// Same value as DEFAULT_ISO_CEILING, aliased rather than restated so the two
+// names can never drift apart.
+export const ISO_CEILING_DEFAULT = DEFAULT_ISO_CEILING;
+
 // The ISO a solution may never round or ride past, for this body. What the
 // user stated about their body always beats the default:
 //   locked — the single ISO they pinned, so the solve never moves it at all
@@ -71,7 +77,7 @@ export const INTENT_STOPS: Record<BrightnessIntent, number> = {
 
 export type ShutterFloor = {
   floorS: number;
-  setBy: "reciprocal" | "stabilised" | "subject_motion" | "tripod";
+  setBy: "reciprocal" | "stabilised" | "subject_motion" | "tripod" | "beginner_floor";
   explain: string;                // one user-facing line, always populated
 };
 
@@ -82,4 +88,42 @@ export type ExposureSolution = {
   shortfallStops: number;         // >0 = cannot reach target exposure
   floor: ShutterFloor;
   ladderTrace: string[];
+  // Present only on the anchored (style) solve, absent on the Wave 1 path.
+  anchorsHeld?: { aperture: boolean; iso: boolean };
+  escalations?: string[];         // user-facing reasons an anchor was abandoned
+};
+
+export type AperturePreset =
+  | "general" | "portrait" | "landscape"
+  | "moon" | "deep_sky" | "sunstar" | "macro";
+
+export const APERTURE_PRESET_F: Record<AperturePreset, number | "widest"> = {
+  general: 4, portrait: 2, landscape: 8,
+  moon: 11, deep_sky: "widest", sunstar: 16, macro: 8,
+};
+// moon and deep_sky are OPPOSITE exposure problems and must never collapse
+// into one "astro" preset. The moon is sunlit rock: bright, stop down.
+// The Milky Way needs every photon: wide open, long shutter, high ISO.
+
+export const PRESET_SCENE_EV: Partial<Record<AperturePreset, number>> = {
+  moon: 14,
+};
+// The moon's own brightness, not the ambient night. When a preset has an
+// entry here it REPLACES scene_ev in the solve.
+
+export const APERTURE_NARROWEST_F = 22;   // LensProfile has no narrow limit
+export const SHUTTER_FASTEST_S = 1 / 8000;
+
+export type ShootingStyle = {
+  aperturePreferred: number;    // default 4
+  apertureBandWide: number;     // default 2
+  apertureBandNarrow: number;   // default 5.6
+  isoPreferred: number;         // default 100, clamped up to body.isoBase
+  isoSoftMax: number;           // default 800
+  handheldFloorMinS: number;    // default 1/80
+};
+
+export const DEFAULT_SHOOTING_STYLE: ShootingStyle = {
+  aperturePreferred: 4, apertureBandWide: 2, apertureBandNarrow: 5.6,
+  isoPreferred: 100, isoSoftMax: 800, handheldFloorMinS: 1 / 80,
 };

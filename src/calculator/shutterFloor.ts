@@ -1,6 +1,7 @@
 import type {
   BodyProfile,
   LensProfile,
+  ShootingStyle,
   ShutterFloor,
   SubjectMotion,
   Support,
@@ -28,13 +29,22 @@ export function describeShutter(seconds: number): string {
 // are durations in seconds: a SMALLER floorS is a faster, stricter floor.
 //
 // cropFactor null is treated as 1.0; the caller owns the assumption line.
-export function computeShutterFloor(args: {
-  focalMm: number;
-  body: BodyProfile;
-  lens: LensProfile;
-  motion: SubjectMotion;
-  support: Support;
-}): ShutterFloor {
+//
+// style is opt-in. Without it this is the Wave 1 floor, unchanged. With it a
+// handheld floor also may not be slower than style.handheldFloorMinS — the
+// reciprocal rule plus stabilisation lets a 24mm with IBIS "hold" 1/4, which a
+// beginner will not.
+export function computeShutterFloor(
+  args: {
+    focalMm: number;
+    body: BodyProfile;
+    lens: LensProfile;
+    motion: SubjectMotion;
+    support: Support;
+  },
+  style?: ShootingStyle
+): ShutterFloor {
+  if (style) return styledShutterFloor(args, style);
   const { focalMm, body, lens, motion, support } = args;
 
   let floor: ShutterFloor;
@@ -80,6 +90,48 @@ export function computeShutterFloor(args: {
 
   // Subject motion only overrides when it is strictly faster; stabilisation
   // and tripods steady the camera, never the subject.
+  if (motion !== "static" && SUBJECT_MOTION_MIN_S[motion] < floor.floorS) {
+    const floorS = SUBJECT_MOTION_MIN_S[motion];
+    floor = {
+      floorS,
+      setBy: "subject_motion",
+      explain: `${describeShutter(floorS)} to ${MOTION_REASON[motion]}`,
+    };
+  }
+
+  return floor;
+}
+
+// The fastest (smallest-seconds) of three candidates:
+//   camera shake — reciprocal rule, extended by the better of lens OIS and
+//                  IBIS, capped at STABILISED_HANDHELD_MAX_S (Wave 1 logic)
+//   beginner     — style.handheldFloorMinS, handheld only
+//   subject      — SUBJECT_MOTION_MIN_S, any support
+// A tripod drops both handheld terms, which leaves exactly what Wave 1 already
+// returns for a tripod (its long-exposure limit, or the subject floor), so
+// that case delegates rather than restating it.
+function styledShutterFloor(
+  args: Parameters<typeof computeShutterFloor>[0],
+  style: ShootingStyle
+): ShutterFloor {
+  if (args.support === "tripod") return computeShutterFloor(args);
+
+  // Wave 1 with motion "static" is the camera-shake candidate alone, with its
+  // own setBy ("reciprocal" or "stabilised") and explain.
+  const shake = computeShutterFloor({ ...args, motion: "static" });
+  let floor = shake;
+
+  // Strictly faster only: on a tie the physical reason is the better
+  // explanation.
+  if (style.handheldFloorMinS < floor.floorS) {
+    floor = {
+      floorS: style.handheldFloorMinS,
+      setBy: "beginner_floor",
+      explain: `${describeShutter(style.handheldFloorMinS)} as a safe handheld minimum, faster than the ${describeShutter(shake.floorS)} your ${args.focalMm}mm setup could just about hold`,
+    };
+  }
+
+  const { motion } = args;
   if (motion !== "static" && SUBJECT_MOTION_MIN_S[motion] < floor.floorS) {
     const floorS = SUBJECT_MOTION_MIN_S[motion];
     floor = {
