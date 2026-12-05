@@ -10,6 +10,7 @@ import {
 } from "../lib/contract/types";
 import { apertureAtFocal } from "../lib/lens/parse";
 import { STANDARD_SHUTTERS, UNKNOWN_LENS_NOTIONAL_APERTURE } from "./constants";
+import { solveAnchored, type AnchoredOpts } from "./anchored";
 import { formatAperture } from "./format";
 import { computeShutterFloor, describeShutter } from "./shutterFloor";
 
@@ -39,19 +40,27 @@ function narrowerTenth(fNumber: number): number {
 // sceneEv is the scene's EV at ISO 100, resolved by the caller: a text
 // request passes LIGHT_CONDITION_EV[condition], a photo passes
 // resolveSceneEv()'s scene_ev as-is. It is never bucketed here.
-export function solveExposure(args: {
-  sceneEv: number;
-  intent: BrightnessIntent;
-  focalMm: number;
-  body: BodyProfile;
-  lens: LensProfile;
-  motion: SubjectMotion;
-  support: Support;
-}): ExposureSolution {
+//
+// opts switches to the anchored solve in anchored.ts (aperture and ISO are
+// the user's choices, shutter the consequence). Absent, this function is the
+// Wave 1 ladder above, unchanged — pinned by wave1.snapshot.test.ts.
+export function solveExposure(
+  args: {
+    sceneEv: number;
+    intent: BrightnessIntent;
+    focalMm: number;
+    body: BodyProfile;
+    lens: LensProfile;
+    motion: SubjectMotion;
+    support: Support;
+  },
+  opts?: AnchoredOpts
+): ExposureSolution {
   const { sceneEv, intent, focalMm, body, lens } = args;
   if (!Number.isFinite(sceneEv)) {
     throw new RangeError(`solveExposure: sceneEv must be a finite number, got ${sceneEv}`);
   }
+  if (opts) return solveAnchored(args, opts);
   const floor = computeShutterFloor(args);
   const ladderTrace: string[] = [];
 

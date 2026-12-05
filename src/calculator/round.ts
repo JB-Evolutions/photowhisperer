@@ -51,5 +51,8 @@ export function roundToCameraSteps(s: ExposureSolution, isoCeiling: number): Exp
   const roundingLoss = apertureLoss + Math.log2(s.shutterS / shutterS) + Math.log2(s.iso / iso);
   const gap = s.shortfallStops + roundingLoss;
 
+  // The spread carries anchorsHeld, escalations and apertureUnverified
+  // through untouched: they describe the solve, and rounding never moves an
+  // anchor or makes an unknown lens known.
   return { ...s, aperture, shutterS, iso, shortfallStops: gap > EPSILON ? gap : 0 };
 }
