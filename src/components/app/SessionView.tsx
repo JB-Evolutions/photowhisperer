@@ -2,7 +2,7 @@
 
 import { useState, useRef, useEffect, forwardRef, useImperativeHandle } from "react";
 import type { BodyProfile, BrightnessIntent, LightCondition } from "@/lib/contract/types";
-import { requestSettings, type SettingsImagePayload } from "@/lib/settingsClient";
+import { normaliseAperture, requestSettings, type SettingsImagePayload } from "@/lib/settingsClient";
 import { useToastContext } from "@/components/app/useToast";
 import UserMessage, { type UserMessagePhoto } from "@/components/app/UserMessage";
 import AssistantResponse from "@/components/app/AssistantResponse";
@@ -462,7 +462,16 @@ const SessionView = forwardRef<SessionViewHandle, SessionViewProps>(
             photo: src ? { src, name: null } : null,
           };
         }
-        return { role: "assistant", response: row.content as unknown as ThreadResponse };
+        // Stored rows skip requestSettings, so the aperture is normalised here
+        // too: older rows hold the unknown-lens label string permanently.
+        const response = row.content as unknown as ThreadResponse;
+        return {
+          role: "assistant",
+          response:
+            response.status === "ok"
+              ? { ...response, aperture: normaliseAperture(response.aperture) }
+              : response,
+        };
       });
 
       // Rehydrate refine context from the last turn so "Refine" keeps
