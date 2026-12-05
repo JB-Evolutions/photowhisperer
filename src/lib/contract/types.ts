@@ -91,6 +91,9 @@ export type ExposureSolution = {
   // Present only on the anchored (style) solve, absent on the Wave 1 path.
   anchorsHeld?: { aperture: boolean; iso: boolean };
   escalations?: string[];         // user-facing reasons an anchor was abandoned
+  // Anchored solve only: the lens is unknown and the aperture returned is
+  // wider than f/8, so it may be wider than the user's lens can open.
+  apertureUnverified?: true;
 };
 
 export type AperturePreset =
@@ -106,10 +109,11 @@ export const APERTURE_PRESET_F: Record<AperturePreset, number | "widest"> = {
 // The Milky Way needs every photon: wide open, long shutter, high ISO.
 
 export const PRESET_SCENE_EV: Partial<Record<AperturePreset, number>> = {
-  moon: 14,
+  moon: LIGHT_CONDITION_EV.moon_subject,
 };
 // The moon's own brightness, not the ambient night. When a preset has an
-// entry here it REPLACES scene_ev in the solve.
+// entry here it REPLACES scene_ev in the solve. Read from LIGHT_CONDITION_EV,
+// never restated, so scene light keeps one source of truth.
 
 export const APERTURE_NARROWEST_F = 22;   // LensProfile has no narrow limit
 export const SHUTTER_FASTEST_S = 1 / 8000;

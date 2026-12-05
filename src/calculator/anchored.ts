@@ -21,6 +21,10 @@ import { computeShutterFloor, describeShutter } from "./shutterFloor";
 
 const EPSILON = 1e-9;
 
+// Narrow enough that any interchangeable lens reaches it. An unknown lens's
+// aperture at or past this is safe to state; anything wider is flagged.
+const ANY_LENS_REACHES_F = 8;
+
 // The highest ISO the anchored solve may ride to for this body. Delegates to
 // the contract's effectiveIsoCeiling so the solve and roundToCameraSteps (whose
 // callers pass effectiveIsoCeiling) can never disagree about the ceiling:
@@ -78,25 +82,34 @@ export function solveAnchored(args: SolveArgs, opts: AnchoredOpts): ExposureSolu
   const baseEv = (preset !== undefined ? PRESET_SCENE_EV[preset] : undefined) ?? args.sceneEv;
   const targetEv = baseEv - INTENT_STOPS[intent];
 
-  // b. Aperture anchor. Unknown lens: no limit is invented — solve at the
-  //    same notional aperture the Wave 1 path uses, report null, and never
-  //    touch an aperture rung.
+  // b. Aperture anchor. null means only "widest your lens allows". An unknown
+  //    lens gets the Wave 1 notional aperture as its wide limit and the
+  //    aperture is still returned as a number: every lens reaches
+  //    APERTURE_NARROWEST_F, so stopping down is always safe, and opening is
+  //    capped at the notional limit. The one null left is a "widest" preset
+  //    (deep_sky) on an unknown lens — no number can honestly name it — and
+  //    that case keeps the old behaviour: maths at the notional aperture, no
+  //    aperture rungs.
   const lensLimit = apertureAtFocal(lens, focalMm);
-  const apertureKnown = lensLimit != null;
+  const lensKnown = lensLimit != null;
   const wideLimit = lensLimit ?? UNKNOWN_LENS_NOTIONAL_APERTURE;
+  const requested = preset !== undefined ? APERTURE_PRESET_F[preset] : style.aperturePreferred;
+  const widestUnknown = !lensKnown && requested === "widest";
+  const apertureMovable = !widestUnknown;
   let aperture: number;
-  if (!apertureKnown) {
+  if (widestUnknown) {
     aperture = UNKNOWN_LENS_NOTIONAL_APERTURE;
     ladderTrace.push(
-      `Lens unknown: solved at ${formatAperture(UNKNOWN_LENS_NOTIONAL_APERTURE)} for the maths, aperture left to you`
+      `Lens unknown: widest your lens allows, solved at ${formatAperture(UNKNOWN_LENS_NOTIONAL_APERTURE)} for the maths`
     );
   } else {
-    const requested = preset !== undefined ? APERTURE_PRESET_F[preset] : style.aperturePreferred;
     const wanted = requested === "widest" ? wideLimit : requested;
     aperture = Math.min(Math.max(wanted, wideLimit), APERTURE_NARROWEST_F);
     if (aperture !== wanted) {
       ladderTrace.push(
-        `Aperture: ${fText(wanted)} is outside what your lens does at ${focalMm}mm, starting from ${fText(aperture)}`
+        lensKnown
+          ? `Aperture: ${fText(wanted)} is outside what your lens does at ${focalMm}mm, starting from ${fText(aperture)}`
+          : `Aperture: lens unknown, so ${fText(wanted)} is clamped to an assumed ${fText(aperture)}`
       );
     }
   }
@@ -122,7 +135,7 @@ export function solveAnchored(args: SolveArgs, opts: AnchoredOpts): ExposureSolu
   // Opens aperture toward `target` to recover up to `deficit` stops; returns
   // the stops actually recovered.
   const openTo = (target: number, deficit: number): number => {
-    if (!apertureKnown || deficit <= EPSILON || aperture <= target * (1 + EPSILON)) return 0;
+    if (!apertureMovable || deficit <= EPSILON || aperture <= target * (1 + EPSILON)) return 0;
     const span = 2 * Math.log2(aperture / target);
     const take = Math.min(deficit, span);
     // Land exactly on the target when the rung is used up, not a float hair off it.
@@ -130,7 +143,7 @@ export function solveAnchored(args: SolveArgs, opts: AnchoredOpts): ExposureSolu
     return take;
   };
   const closeTo = (target: number, excess: number): number => {
-    if (!apertureKnown || excess <= EPSILON || aperture >= target * (1 - EPSILON)) return 0;
+    if (!apertureMovable || excess <= EPSILON || aperture >= target * (1 - EPSILON)) return 0;
     const span = 2 * Math.log2(target / aperture);
     const take = Math.min(excess, span);
     aperture = take >= span - EPSILON ? target : aperture * 2 ** (take / 2);
@@ -159,6 +172,9 @@ export function solveAnchored(args: SolveArgs, opts: AnchoredOpts): ExposureSolu
       `Shutter: ${describeShutter(neededS)} needed at ${fText(apertureStart)}, ISO ${isoText(isoStart)}; held at the ${describeShutter(floor.floorS)} floor`
     );
 
+    // Set right after the last open rung: light was still missing with the
+    // aperture at its wide limit, so a wider lens would have opened further.
+    let wantedWider = false;
     const openStep = (target: number, escalate: string | null) => {
       const from = aperture;
       const took = openTo(target, deficit);
@@ -182,6 +198,7 @@ export function solveAnchored(args: SolveArgs, opts: AnchoredOpts): ExposureSolu
         wideLimit,
         `Opened past ${fText(style.apertureBandWide)} to {to} — too dark to stay in your usual aperture range`
       );
+      wantedWider = deficit > EPSILON;
       isoStep(softMax, null);
       isoStep(
         ceiling,
@@ -193,9 +210,21 @@ export function solveAnchored(args: SolveArgs, opts: AnchoredOpts): ExposureSolu
         wideLimit,
         `Opened from the ${preset} preset's ${fText(apertureStart)} to {to} — too dark to hold it at this shutter speed`
       );
+      wantedWider = deficit > EPSILON;
       isoStep(
         ceiling,
         `ISO raised past ${isoText(softMax)} to {to} — not enough light even with the aperture opened; expect visible noise`
+      );
+    }
+
+    // The open rungs stop at the notional limit for an unknown lens; the
+    // user may own something faster and should know it buys back ISO.
+    if (!lensKnown && apertureMovable && wantedWider) {
+      const n = fText(UNKNOWN_LENS_NOTIONAL_APERTURE);
+      escalations.push(
+        iso > isoStart * (1 + EPSILON)
+          ? `Your lens is unknown, so ${n} is assumed — if it opens wider than ${n}, open it up and lower ISO by the same number of stops`
+          : `Your lens is unknown, so ${n} is assumed — if it opens wider than ${n}, open it up to win back the missing light`
       );
     }
 
@@ -243,7 +272,7 @@ export function solveAnchored(args: SolveArgs, opts: AnchoredOpts): ExposureSolu
     if (excess > EPSILON) {
       ladderTrace.push(`Still ${excess.toFixed(1)} stops too bright at ${describeShutter(SHUTTER_FASTEST_S)}`);
       escalations.push(
-        apertureKnown
+        apertureMovable
           ? `About ${excess.toFixed(1)} stops too bright even at ${describeShutter(SHUTTER_FASTEST_S)} and ${fText(aperture)} — an ND filter would fix it`
           : `About ${excess.toFixed(1)} stops too bright at ${describeShutter(SHUTTER_FASTEST_S)} and ${formatAperture(UNKNOWN_LENS_NOTIONAL_APERTURE)} — stop down by that much, or use an ND filter`
       );
@@ -256,7 +285,7 @@ export function solveAnchored(args: SolveArgs, opts: AnchoredOpts): ExposureSolu
   }
 
   return {
-    aperture: apertureKnown ? aperture : null,
+    aperture: widestUnknown ? null : aperture,
     shutterS,
     iso,
     shortfallStops,
@@ -267,5 +296,8 @@ export function solveAnchored(args: SolveArgs, opts: AnchoredOpts): ExposureSolu
       iso: Math.abs(iso - isoStart) <= EPSILON * isoStart,
     },
     escalations,
+    // Only for a lens we can't check, and only where the number is wide
+    // enough that the lens might not reach it (f/8 and narrower: any lens).
+    ...(!lensKnown && !widestUnknown && aperture < ANY_LENS_REACHES_F ? { apertureUnverified: true as const } : {}),
   };
 }

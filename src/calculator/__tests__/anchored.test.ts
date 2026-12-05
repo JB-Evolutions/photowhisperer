@@ -3,12 +3,14 @@ import { solveExposure } from "../ladder";
 import { computeShutterFloor } from "../shutterFloor";
 import { resolveIsoCeiling } from "../anchored";
 import { roundToCameraSteps } from "../round";
+import { UNKNOWN_LENS_NOTIONAL_APERTURE } from "../constants";
 import {
   APERTURE_NARROWEST_F,
   DEFAULT_SHOOTING_STYLE,
   effectiveIsoCeiling,
   ISO_CEILING_DEFAULT,
   LIGHT_CONDITION_EV,
+  PRESET_SCENE_EV,
   SHUTTER_FASTEST_S,
   type AperturePreset,
   type BodyProfile,
@@ -219,7 +221,7 @@ describe("solveExposure anchored path", () => {
     expect(s.escalations).toEqual([]);
   });
 
-  it("moon preset, 300mm on 1.5 crop handheld, scene EV −2 → f/11 at EV 14, ISO before aperture", () => {
+  it("moon preset, 300mm on 1.5 crop handheld, scene EV −2 → f/11 at the moon's own EV, ISO before aperture", () => {
     const s = solve(
       { sceneEv: -2, focalMm: 300, lens: TELE_ZOOM, body: { ...FULL_FRAME, cropFactor: 1.5 } },
       STYLE,
@@ -227,14 +229,15 @@ describe("solveExposure anchored path", () => {
     );
     expect(s.aperture).toBe(11);
     expect(s.anchorsHeld).toEqual({ aperture: true, iso: false });
-    expect(deliveredEv(s)).toBeCloseTo(14, 6);
+    expect(PRESET_SCENE_EV.moon).toBe(LIGHT_CONDITION_EV.moon_subject);
+    expect(deliveredEv(s)).toBeCloseTo(LIGHT_CONDITION_EV.moon_subject, 6);
     expect(s.shortfallStops).toBe(0);
     expect(s.shutterS).toBeLessThanOrEqual(s.floor.floorS * (1 + EPS));
   });
 
   it("moon preset with ISO capped low → ISO rung runs first, then aperture escalates", () => {
     const s = solve(
-      { sceneEv: -2, focalMm: 300, lens: TELE_ZOOM, body: { ...FULL_FRAME, cropFactor: 1.5, isoMode: "capped", isoMax: 200 } },
+      { sceneEv: -2, focalMm: 300, lens: TELE_ZOOM, body: { ...FULL_FRAME, cropFactor: 2, isoMode: "capped", isoMax: 200 } },
       STYLE,
       "moon"
     );
@@ -261,13 +264,76 @@ describe("solveExposure anchored path", () => {
     }
   });
 
-  it("unknown lens → aperture null, no aperture rungs, notional f/4 maths", () => {
-    for (const light of ["night_no_street", "overcast", "snow_sand"] as const) {
-      const s = solve({ light, lens: UNKNOWN_LENS });
+  describe("unknown lens — aperture is a number, null means only widest", () => {
+    const NOTIONAL = UNKNOWN_LENS_NOTIONAL_APERTURE;
+    const unknown = (
+      over: Parameters<typeof solve>[0],
+      style: ShootingStyle = STYLE,
+      preset?: AperturePreset
+    ) => solve({ ...over, lens: UNKNOWN_LENS }, style, preset);
+
+    it("moon preset → f/11 as a number, not flagged", () => {
+      const s = unknown({ sceneEv: -2, focalMm: 300 }, STYLE, "moon");
+      expect(s.aperture).toBe(11);
+      expect("apertureUnverified" in s).toBe(false);
+    });
+
+    it("default style, overcast → f/4, flagged unverified", () => {
+      const s = unknown({ light: "overcast" });
+      expect(s.aperture).toBe(4);
+      expect(s.apertureUnverified).toBe(true);
+    });
+
+    it("portrait preset → clamped to the notional limit, flagged, trace notes the clamp", () => {
+      const s = unknown({ light: "overcast" }, STYLE, "portrait");
+      expect(s.aperture).toBe(NOTIONAL);
+      expect(s.apertureUnverified).toBe(true);
+      expect(s.ladderTrace.some((l) => l.startsWith("Aperture") && l.includes("clamped"))).toBe(true);
+    });
+
+    it("deep_sky preset → null, the one 'widest your lens allows' case", () => {
+      const s = unknown({ light: "night_no_street", support: "tripod" }, STYLE, "deep_sky");
       expect(s.aperture).toBeNull();
+      expect("apertureUnverified" in s).toBe(false);
       expect(s.ladderTrace.some((l) => l.startsWith("Aperture"))).toBe(false);
-      expect(s.anchorsHeld!.aperture).toBe(true);
-    }
+    });
+
+    // At the notional f/4 snow_sand is 1 stop over at ISO 400, which dropping
+    // ISO to 100 absorbs on its own — the aperture rung never runs. ISO is
+    // locked at 400 so the stop-down rung has to.
+    it("snow_sand, ISO 400 → stops down as a number, no ND text short of f/22", () => {
+      const s = unknown(
+        { light: "snow_sand", body: { ...FULL_FRAME, isoMode: "locked", isoValue: 400 } },
+        { ...STYLE, isoPreferred: 400 }
+      );
+      expect(typeof s.aperture).toBe("number");
+      expect(s.aperture!).toBeGreaterThan(NOTIONAL);
+      expect(s.aperture!).toBeLessThan(APERTURE_NARROWEST_F);
+      expect(s.escalations!.some((e) => e.includes("ND"))).toBe(false);
+      expect(deliveredEv(s)).toBeCloseTo(LIGHT_CONDITION_EV.snow_sand, 6);
+    });
+
+    it("too bright even at f/22 → ND escalation for the remainder only", () => {
+      const s = unknown({ sceneEv: 22 });
+      expect(s.aperture).toBe(APERTURE_NARROWEST_F);
+      const nd = s.escalations!.filter((e) => e.includes("ND"));
+      expect(nd).toHaveLength(1);
+      expect(s.shutterS).toBe(SHUTTER_FASTEST_S);
+    });
+
+    it("night_no_street → aperture holds at the notional limit, ISO rises, open-wider hint", () => {
+      const s = unknown({ light: "night_no_street" });
+      expect(s.aperture).toBe(NOTIONAL);
+      expect(s.iso).toBeGreaterThan(100);
+      expect(
+        s.escalations!.some((e) => e.includes(`wider than ${"f/" + NOTIONAL}`) && e.includes("lower ISO"))
+      ).toBe(true);
+    });
+
+    it("no open-wider hint when the light was enough", () => {
+      const s = unknown({ light: "overcast" });
+      expect(s.escalations).toEqual([]);
+    });
   });
 
   it("never returns a shutter slower than the floor, nor faster than 1/8000", () => {
@@ -297,6 +363,8 @@ describe("solveExposure anchored path", () => {
     const r = roundToCameraSteps(s, effectiveIsoCeiling(FULL_FRAME));
     expect(r.anchorsHeld).toEqual(s.anchorsHeld);
     expect(r.escalations).toEqual(s.escalations);
+    const u = solve({ light: "overcast", lens: UNKNOWN_LENS });
+    expect(roundToCameraSteps(u, effectiveIsoCeiling(FULL_FRAME)).apertureUnverified).toBe(true);
   });
 
   it("Wave 1 path carries neither field", () => {
@@ -311,6 +379,7 @@ describe("solveExposure anchored path", () => {
     });
     expect("anchorsHeld" in s).toBe(false);
     expect("escalations" in s).toBe(false);
+    expect("apertureUnverified" in s).toBe(false);
   });
 });
 
