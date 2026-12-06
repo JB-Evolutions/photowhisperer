@@ -10,6 +10,7 @@ import {
   effectiveIsoCeiling,
   INTENT_STOPS,
   LIGHT_CONDITION_EV,
+  type AperturePreset,
   type BodyProfile,
   type BrightnessIntent,
   type LensProfile,
@@ -20,14 +21,16 @@ import {
 import { resolveSceneEv, SUBJECT_OFFSET_STOPS } from "../lib/exposure/ev";
 import type { SubjectExposureVerdict } from "../lib/exposure/types";
 import { apertureAtFocal, parseLensString } from "../lib/lens/parse";
+import { resolveShootingStyle } from "../lib/camera-profile";
 import type { CameraProfile, GearProfile, ImageInput, PriorContext } from "./types";
 
 export type OrchestrateResult =
   | {
       status: "ok";
       iso: number;
-      // WIDEST_APERTURE_LABEL when the lens's aperture is unknown.
-      aperture: string;
+      // null = "widest your lens allows": only a widest-aperture preset
+      // (deep_sky) on a lens whose limit is unknown. The client renders it.
+      aperture: string | null;
       shutter_speed: string;
       white_balance: string;
       color_temperature: string | null;
@@ -80,6 +83,26 @@ const WHITE_BALANCES: readonly WhiteBalance[] = [
 const LIGHTING_DIRECTIONS = ["front", "side", "back", "top", "diffuse", "unknown"] as const;
 type LightingDirection = (typeof LIGHTING_DIRECTIONS)[number];
 const LIGHT_CONDITIONS = Object.keys(LIGHT_CONDITION_EV) as readonly LightCondition[];
+// The classifier names a shot_type (what kind of picture it is); code maps it
+// to the aperture preset. The model never sees the word "aperture" in its
+// schema. "moon" is deliberately absent: it is reached only from the
+// moon_subject light condition (see presetFor), because a model that
+// mislabels a moonlit landscape as the moon would hand the solver the moon's
+// EV and a black frame. "general" is absent because it is what no preset
+// already means. Any value not listed here reads as no preset.
+const SHOT_TYPE_PRESET: Readonly<Record<string, AperturePreset>> = {
+  portrait: "portrait",
+  landscape: "landscape",
+  macro: "macro",
+  sunstar: "sunstar",
+  deep_sky: "deep_sky",
+};
+
+function presetFromShotType(shotType: unknown): AperturePreset | null {
+  return typeof shotType === "string" && Object.hasOwn(SHOT_TYPE_PRESET, shotType)
+    ? SHOT_TYPE_PRESET[shotType]
+    : null;
+}
 const VERDICTS = Object.keys(SUBJECT_OFFSET_STOPS) as readonly SubjectExposureVerdict[];
 export const BRIGHTNESS_INTENTS = Object.keys(INTENT_STOPS) as readonly BrightnessIntent[];
 
@@ -96,6 +119,9 @@ type ClassifiedScene = {
   defaulted: string[];
   subject_exposure_verdict: SubjectExposureVerdict | null;
   condition: LightCondition | null;
+  // The model's shot_type, mapped by presetFromShotType. Anything it doesn't
+  // map, "moon" included, is null rather than failing the response.
+  shot_preset: AperturePreset | null;
   // Overwritten from resolveSceneEv before solving; never read from the model.
   scene_ev: number | null;
 };
@@ -112,6 +138,7 @@ function validateOkScene(obj: Record<string, unknown>): ClassifiedScene | null {
     defaulted,
     subject_exposure_verdict,
     condition,
+    shot_type,
   } = obj;
 
   if (!MOTIONS.includes(motion as SubjectMotion)) return null;
@@ -166,6 +193,7 @@ function validateOkScene(obj: Record<string, unknown>): ClassifiedScene | null {
     subject_exposure_verdict:
       subject_exposure_verdict != null ? (subject_exposure_verdict as SubjectExposureVerdict) : null,
     condition: condition != null ? (condition as LightCondition) : null,
+    shot_preset: presetFromShotType(shot_type),
     scene_ev: null,
   };
 }
@@ -183,6 +211,7 @@ const UNSPECIFIED_SCENE: ClassifiedScene = {
   defaulted: ["motion", "support", "white_balance"],
   subject_exposure_verdict: null,
   condition: null,
+  shot_preset: null,
   scene_ev: null,
 };
 
@@ -316,12 +345,24 @@ function toGear(profile: GearProfile | CameraProfile | null): GearProfile {
   };
 }
 
+// A lens note that ends "— aperture shown as the widest your lens allows."
+// only when the solve really returns no aperture. The anchored solve gives an
+// unknown lens a number almost always, and a line promising "widest" next to
+// f/4 would contradict the card.
+type LensNote = { text: string; widestSuffix: boolean };
+
+function lensNoteText(note: LensNote, apertureShownAsWidest: boolean): string {
+  return note.widestSuffix && apertureShownAsWidest
+    ? `${note.text} — aperture shown as the ${WIDEST_APERTURE_LABEL}.`
+    : `${note.text}.`;
+}
+
 function chooseLens(
   gear: GearProfile,
   statedFocal: number | null
-): { lens: LensProfile; focalMm: number; assumptions: string[] } {
+): { lens: LensProfile; focalMm: number; assumptions: LensNote[] } {
   const { body, lenses } = gear;
-  const assumptions: string[] = [];
+  const assumptions: LensNote[] = [];
   const normalFocal = Math.round(NORMAL_FOCAL_FF_MM / (body.cropFactor ?? 1));
 
   if (statedFocal !== null) {
@@ -340,23 +381,23 @@ function chooseLens(
       );
       const lens = ranked[0];
       if (apertureAtFocal(lens, statedFocal) === null) {
-        assumptions.push(
-          `Couldn't read the aperture of "${lens.label}" — aperture shown as the ${WIDEST_APERTURE_LABEL}.`
-        );
+        assumptions.push({ text: `Couldn't read the aperture of "${lens.label}"`, widestSuffix: true });
       }
       return { lens, focalMm: statedFocal, assumptions };
     }
-    assumptions.push(
-      lenses.length === 0
-        ? `No lens in your camera profile — aperture shown as the ${WIDEST_APERTURE_LABEL}.`
-        : `None of your lenses is known to cover ${statedFocal}mm — aperture shown as the ${WIDEST_APERTURE_LABEL}.`
-    );
+    assumptions.push({
+      text:
+        lenses.length === 0
+          ? "No lens in your camera profile"
+          : `None of your lenses is known to cover ${statedFocal}mm`,
+      widestSuffix: true,
+    });
     return { lens: UNKNOWN_LENS, focalMm: statedFocal, assumptions };
   }
 
   if (lenses.length === 0) {
-    assumptions.push(`Assumed ${normalFocal}mm (focal length not specified).`);
-    assumptions.push(`No lens in your camera profile — aperture shown as the ${WIDEST_APERTURE_LABEL}.`);
+    assumptions.push({ text: `Assumed ${normalFocal}mm (focal length not specified)`, widestSuffix: false });
+    assumptions.push({ text: "No lens in your camera profile", widestSuffix: true });
     return { lens: UNKNOWN_LENS, focalMm: normalFocal, assumptions };
   }
 
@@ -365,11 +406,9 @@ function chooseLens(
     lens.focalMinMm !== null && lens.focalMaxMm !== null
       ? Math.min(Math.max(normalFocal, lens.focalMinMm), lens.focalMaxMm)
       : normalFocal;
-  assumptions.push(`Assumed ${focalMm}mm on your ${lens.label} (focal length not specified).`);
+  assumptions.push({ text: `Assumed ${focalMm}mm on your ${lens.label} (focal length not specified)`, widestSuffix: false });
   if (apertureAtFocal(lens, focalMm) === null) {
-    assumptions.push(
-      `Couldn't read the aperture of "${lens.label}" — aperture shown as the ${WIDEST_APERTURE_LABEL}.`
-    );
+    assumptions.push({ text: `Couldn't read the aperture of "${lens.label}"`, widestSuffix: true });
   }
   return { lens, focalMm, assumptions };
 }
@@ -401,26 +440,54 @@ function shortfallLine(
   return `Still ${stops.toFixed(1)} stops underexposed — limited by ${cause}${lensPart}, with the shutter at its ${describeShutter(floorS)} floor.`;
 }
 
+export function apertureUnverifiedLine(aperture: number): string {
+  return `We couldn't confirm your lens opens to ${formatAperture(aperture)}. If it doesn't, use its widest setting and raise ISO to match.`;
+}
+
+// Where the solve's aperture anchor comes from:
+//   a. the moon_subject light condition → "moon", and nothing else reaches it
+//   b. otherwise the classifier's shot_type, mapped by presetFromShotType
+//   c. neither → no preset; the user's preferred aperture holds
+// lightCondition is the condition whose EV the solve actually runs on. A
+// measured (EXIF) EV has none, so a stated moon_subject never overrides a
+// photo's own metering.
+function presetFor(
+  lightCondition: LightCondition | null,
+  classifierPreset: AperturePreset | null
+): AperturePreset | undefined {
+  if (lightCondition === "moon_subject") return "moon";
+  return classifierPreset ?? undefined;
+}
+
 function solveAndFormat(args: {
   scene: ClassifiedScene;
   sceneEv: number;
+  lightCondition: LightCondition | null;
   intent: BrightnessIntent;
   gear: GearProfile;
   lightAssumptions: string[];
 }): OrchestrateResult {
-  const { scene, sceneEv, intent, gear, lightAssumptions } = args;
+  const { scene, sceneEv, lightCondition, intent, gear, lightAssumptions } = args;
   const { body } = gear;
-  const { lens, focalMm, assumptions: lensAssumptions } = chooseLens(gear, scene.focal_length_mm);
+  const { lens, focalMm, assumptions: lensNotes } = chooseLens(gear, scene.focal_length_mm);
 
-  const raw = solveExposure({
-    sceneEv,
-    intent,
-    focalMm,
-    body,
-    lens,
-    motion: scene.motion,
-    support: scene.support,
-  });
+  // Intent is applied once, inside the solve (anchored.ts, step a): sceneEv
+  // goes in untouched and nothing here or in rounding shifts it again.
+  const raw = solveExposure(
+    {
+      sceneEv,
+      intent,
+      focalMm,
+      body,
+      lens,
+      motion: scene.motion,
+      support: scene.support,
+    },
+    {
+      style: resolveShootingStyle(gear, body),
+      preset: presetFor(lightCondition, scene.shot_preset),
+    }
+  );
   // Rounded BEFORE anything reaches the response: the user dials camera steps.
   const isoCeiling = effectiveIsoCeiling(body);
   const rounded = roundToCameraSteps(raw, isoCeiling);
@@ -430,7 +497,7 @@ function solveAndFormat(args: {
     const text = DEFAULTED_ASSUMPTION_TEXT[field];
     if (text) assumptions.push(text);
   }
-  assumptions.push(...lensAssumptions);
+  assumptions.push(...lensNotes.map((note) => lensNoteText(note, rounded.aperture === null)));
   if (body.cropFactor === null) {
     assumptions.push("Assumed a full-frame sensor (crop factor not set in your camera profile).");
   }
@@ -449,7 +516,24 @@ function solveAndFormat(args: {
   const shortfallStops =
     raw.shortfallStops > 0 || clampedByIsoCeiling ? rounded.shortfallStops : 0;
   if (shortfallStops >= 0.05) {
-    assumptions.push(shortfallLine(shortfallStops, body, rounded.iso, rounded.aperture, rounded.shutterS));
+    // Only a lens we know has a limit to blame; an unknown lens's aperture is
+    // an assumption, and the escalations below already say so.
+    const lensLimitKnown = apertureAtFocal(lens, focalMm) !== null;
+    assumptions.push(
+      shortfallLine(
+        shortfallStops,
+        body,
+        rounded.iso,
+        lensLimitKnown ? rounded.aperture : null,
+        rounded.shutterS
+      )
+    );
+  }
+
+  // Why an anchor moved, in the solver's own words.
+  assumptions.push(...(raw.escalations ?? []));
+  if (raw.apertureUnverified && rounded.aperture !== null) {
+    assumptions.push(apertureUnverifiedLine(rounded.aperture));
   }
 
   const colorTemp = WB_COLOR_TEMP[scene.white_balance];
@@ -457,7 +541,7 @@ function solveAndFormat(args: {
   return {
     status: "ok",
     iso: rounded.iso,
-    aperture: rounded.aperture === null ? WIDEST_APERTURE_LABEL : formatAperture(rounded.aperture),
+    aperture: rounded.aperture === null ? null : formatAperture(rounded.aperture),
     shutter_speed: formatShutter(rounded.shutterS),
     white_balance: scene.white_balance,
     color_temperature: colorTemp !== null ? `${colorTemp}K` : null,
@@ -553,6 +637,8 @@ export async function getSettings(
   // condition-based path reads LIGHT_CONDITION_EV.
   const lightAssumptions: string[] = [];
   let sceneEv: number;
+  // The condition sceneEv was read from; null when it was measured.
+  let lightCondition: LightCondition | null = null;
 
   if (resolution.tier === 1 && resolution.scene_ev !== null) {
     sceneEv = resolution.scene_ev;
@@ -560,8 +646,10 @@ export async function getSettings(
   } else if (options.condition) {
     // Stated by the user: taken as-is, no assumption line.
     sceneEv = LIGHT_CONDITION_EV[options.condition];
+    lightCondition = options.condition;
   } else if (resolution.tier === 2 && resolution.scene_ev !== null) {
     sceneEv = resolution.scene_ev;
+    lightCondition = scene.condition;
     if (resolution.assumption) lightAssumptions.push(resolution.assumption);
   } else {
     // Tier 3: nothing measured or estimated.
@@ -581,12 +669,14 @@ export async function getSettings(
       );
     }
     sceneEv = LIGHT_CONDITION_EV[condition];
+    lightCondition = condition;
   }
   scene.scene_ev = sceneEv;
 
   return solveAndFormat({
     scene,
     sceneEv,
+    lightCondition,
     intent,
     gear: toGear(camera_profile),
     lightAssumptions,

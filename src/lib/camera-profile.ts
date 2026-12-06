@@ -13,15 +13,52 @@
 // repeating the parse-and-insert.
 import { createClient as createServerClient } from "./supabase/server";
 import { parseLensString } from "./lens/parse";
-import type { BodyProfile, Confidence, LensProfile } from "./contract/types";
-import type { CameraProfile, GearProfile } from "../api/types";
+import {
+  DEFAULT_SHOOTING_STYLE,
+  type BodyProfile,
+  type Confidence,
+  type LensProfile,
+  type ShootingStyle,
+} from "./contract/types";
+import type { CameraProfile, GearProfile, StoredShootingStyle } from "../api/types";
 
-export type { CameraProfile, GearProfile };
+export type { CameraProfile, GearProfile, StoredShootingStyle };
 
 type ServerClient = Awaited<ReturnType<typeof createServerClient>>;
 
 const LENS_COLUMNS =
   "label, focal_min_mm, focal_max_mm, aper_wide, aper_tele, stabilised, stab_stops, confidence";
+
+const BODY_COLUMNS = "body, lenses, crop_factor, ibis_stops, iso_base, iso_mode, iso_value, iso_max";
+
+// 016. Read and written only alongside BODY_COLUMNS; a database without them
+// (016 not yet applied) is read as "no style chosen".
+const STYLE_COLUMN_BY_FIELD: Record<keyof StoredShootingStyle, string> = {
+  aperturePreferred: "aperture_preferred",
+  apertureBandWide: "aperture_band_wide",
+  apertureBandNarrow: "aperture_band_narrow",
+  isoPreferred: "iso_preferred",
+  isoSoftMax: "iso_soft_max",
+  handheldFloorMinS: "handheld_floor_min_s",
+};
+const STYLE_FIELDS = Object.keys(STYLE_COLUMN_BY_FIELD) as (keyof StoredShootingStyle)[];
+const STYLE_COLUMNS = STYLE_FIELDS.map((f) => STYLE_COLUMN_BY_FIELD[f]).join(", ");
+
+type ProfileRowRead = { data: Record<string, unknown> | null; error: { code?: string } | null };
+
+// The select string is built at runtime, which supabase-js can't type, so the
+// row comes back as plain columns and every reader below checks what it gets.
+async function readProfileRow(supabase: ServerClient, userId: string, columns: string): Promise<ProfileRowRead> {
+  const { data, error } = await supabase
+    .from("camera_profiles")
+    .select(columns)
+    .eq("user_id", userId)
+    .maybeSingle();
+  return { data: data as unknown as Record<string, unknown> | null, error };
+}
+
+// Postgres undefined_column: the select named a column the table doesn't have.
+const UNDEFINED_COLUMN = "42703";
 
 const ISO_MODES: readonly BodyProfile["isoMode"][] = ["auto", "locked", "capped"];
 const CONFIDENCES: readonly Confidence[] = ["high", "low", "unknown"];
@@ -76,6 +113,40 @@ function lensFromRow(row: Record<string, unknown>): LensProfile {
     lens.stabilised === null &&
     lens.stabStops === null;
   return untouched ? lensFromLabel(label) : lens;
+}
+
+// A row with none of the 016 columns gives every field null, never a throw.
+export function styleFromRow(row: Record<string, unknown> | null | undefined): StoredShootingStyle {
+  const style = {} as StoredShootingStyle;
+  for (const field of STYLE_FIELDS) style[field] = num(row?.[STYLE_COLUMN_BY_FIELD[field]]);
+  return style;
+}
+
+function hasAnyStyle(style: StoredShootingStyle): boolean {
+  return STYLE_FIELDS.some((f) => style[f] !== null);
+}
+
+// The style the solve runs on. Each unset field falls back on its own to
+// DEFAULT_SHOOTING_STYLE, except isoPreferred, which falls back to the body's
+// base ISO: a camera whose base is 200 should not be asked to sit at 100.
+// No profile, a legacy profile and a pre-016 row all resolve to full defaults.
+export function resolveShootingStyle(
+  profile: { style?: Partial<StoredShootingStyle> | null } | null | undefined,
+  body: BodyProfile
+): ShootingStyle {
+  const stored = profile?.style ?? null;
+  const pick = (field: keyof StoredShootingStyle, fallback: number): number => {
+    const v = stored?.[field];
+    return typeof v === "number" && Number.isFinite(v) ? v : fallback;
+  };
+  return {
+    aperturePreferred: pick("aperturePreferred", DEFAULT_SHOOTING_STYLE.aperturePreferred),
+    apertureBandWide: pick("apertureBandWide", DEFAULT_SHOOTING_STYLE.apertureBandWide),
+    apertureBandNarrow: pick("apertureBandNarrow", DEFAULT_SHOOTING_STYLE.apertureBandNarrow),
+    isoPreferred: pick("isoPreferred", body.isoBase),
+    isoSoftMax: pick("isoSoftMax", DEFAULT_SHOOTING_STYLE.isoSoftMax),
+    handheldFloorMinS: pick("handheldFloorMinS", DEFAULT_SHOOTING_STYLE.handheldFloorMinS),
+  };
 }
 
 function lensRow(userId: string, lens: LensProfile, ordinal: number) {
@@ -204,11 +275,14 @@ export async function upsertCameraProfile(
 export async function getGearProfile(userId: string): Promise<GearProfile | null> {
   const supabase = await createServerClient();
 
-  const { data, error } = await supabase
-    .from("camera_profiles")
-    .select("body, lenses, crop_factor, ibis_stops, iso_base, iso_mode, iso_value, iso_max")
-    .eq("user_id", userId)
-    .maybeSingle();
+  // Style columns ride on the same read. Until 016 is applied the select
+  // fails with undefined_column; the body is then re-read on its own and the
+  // profile solves with the default style rather than failing the request.
+  let { data, error } = await readProfileRow(supabase, userId, `${BODY_COLUMNS}, ${STYLE_COLUMNS}`);
+  if (error?.code === UNDEFINED_COLUMN) {
+    console.error("getGearProfile: shooting-style columns missing (016 not applied), using defaults:", error);
+    ({ data, error } = await readProfileRow(supabase, userId, BODY_COLUMNS));
+  }
   if (error) throw error;
   if (!data) return null;
 
@@ -226,29 +300,46 @@ export async function getGearProfile(userId: string): Promise<GearProfile | null
           .filter((label) => typeof label === "string" && label.trim() !== "")
           .map(lensFromLabel);
 
+  const style = styleFromRow(data);
   return {
     body: {
       label: typeof data.body === "string" && data.body.trim() !== "" ? data.body : "unknown",
       cropFactor: num(data.crop_factor),
       ibisStops: num(data.ibis_stops),
       isoBase: num(data.iso_base) ?? 100,
-      isoMode: ISO_MODES.includes(data.iso_mode) ? data.iso_mode : "auto",
+      isoMode: ISO_MODES.includes(data.iso_mode as BodyProfile["isoMode"])
+        ? (data.iso_mode as BodyProfile["isoMode"])
+        : "auto",
       isoValue: num(data.iso_value),
       isoMax: num(data.iso_max),
     },
     // Blank labels are kept for the legacy round trip but give the ladder nothing.
     lenses: lenses.filter((lens) => lens.label.trim() !== ""),
+    // Only when the user has chosen something: an unset style is the same as
+    // no style, and resolveShootingStyle reads either as the defaults.
+    ...(hasAnyStyle(style) ? { style } : {}),
   };
 }
 
 // Writes the whole structured profile: body columns and the legacy lens
 // column in one upsert, then camera_lenses rewritten. Throws on any failure;
 // see upsertCameraProfile for what a part-way failure leaves behind.
+//
+// The style columns are written only when gear.style is present, so a save
+// that says nothing about style (onboarding, the account camera tab) leaves
+// them alone — and keeps working on a database 016 hasn't reached. The style
+// is validated by the caller (validateStructuredProfile) before it gets here.
 export async function upsertGearProfile(
   userId: string,
-  { body, lenses }: GearProfile
+  gear: GearProfile
 ): Promise<void> {
   const supabase = await createServerClient();
+  const { body, lenses, style } = gear;
+
+  const styleColumns: Record<string, number | null> = {};
+  if (style) {
+    for (const field of STYLE_FIELDS) styleColumns[STYLE_COLUMN_BY_FIELD[field]] = style[field];
+  }
 
   const { error: profileError } = await supabase.from("camera_profiles").upsert(
     {
@@ -264,6 +355,7 @@ export async function upsertGearProfile(
       iso_mode: body.isoMode,
       iso_value: body.isoValue,
       iso_max: body.isoMax,
+      ...styleColumns,
       updated_at: new Date().toISOString(),
     },
     { onConflict: "user_id" }

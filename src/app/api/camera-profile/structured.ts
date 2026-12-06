@@ -7,6 +7,7 @@
 // the server Supabase client and fails the Turbopack build. That is why the
 // storage half lives in ./persist, which only the route imports.
 import type { BodyProfile, Confidence, LensProfile } from "@/lib/contract/types";
+import type { StoredShootingStyle } from "@/api/types";
 
 export type StructuredProfileInput = {
   body: string | null;
@@ -17,6 +18,9 @@ export type StructuredProfileInput = {
   isoValue: number | null;
   isoMax: number | null;
   lenses: LensProfile[];
+  // Present only when the payload carried at least one style field. Absent
+  // fields in that case are null ("not chosen"): the style is saved as a unit.
+  style?: StoredShootingStyle;
 };
 
 export type StructuredProfileRead = Omit<StructuredProfileInput, "body">;
@@ -33,6 +37,20 @@ const LIMITS = {
   focalMm: 99999.9, // NUMERIC(6,1)
   aperture: 99.99, // NUMERIC(4,2)
 };
+
+// Shooting style bounds. Apertures are f-numbers; the floor is in seconds.
+const STYLE_APERTURE_MIN = 1;
+const STYLE_APERTURE_MAX = 22;
+const STYLE_FLOOR_FASTEST_S = 1 / 250;
+const STYLE_FLOOR_SLOWEST_S = 1 / 15;
+const STYLE_FIELDS: readonly (keyof StoredShootingStyle)[] = [
+  "aperturePreferred",
+  "apertureBandWide",
+  "apertureBandNarrow",
+  "isoPreferred",
+  "isoSoftMax",
+  "handheldFloorMinS",
+];
 
 type Validation = { ok: true; value: StructuredProfileInput } | { ok: false; message: string };
 
@@ -106,6 +124,59 @@ function validateLens(raw: unknown, index: number): { ok: true; lens: LensProfil
   };
 }
 
+// Each field optional: undefined and null both mean "not chosen". Order rules
+// are checked between the fields that ARE set — an unset field is filled from
+// the defaults at solve time, and the solve tolerates any default sitting
+// outside a band the user narrowed.
+function validateStyle(
+  r: Record<string, unknown>,
+  isoBase: number,
+): { ok: true; style: StoredShootingStyle | undefined } | { ok: false; message: string } {
+  if (STYLE_FIELDS.every((f) => r[f] === undefined)) return { ok: true, style: undefined };
+
+  const style = {} as StoredShootingStyle;
+  for (const field of STYLE_FIELDS) {
+    const v = r[field];
+    if (v === undefined || v === null) {
+      style[field] = null;
+    } else if (!isFiniteNumber(v) || v <= 0) {
+      return { ok: false, message: `${field} must be a positive number or null.` };
+    } else {
+      style[field] = v;
+    }
+  }
+
+  const { aperturePreferred, apertureBandWide, apertureBandNarrow, isoPreferred, isoSoftMax, handheldFloorMinS } = style;
+  const apertureChain = [apertureBandWide, aperturePreferred, apertureBandNarrow];
+  for (const f of apertureChain) {
+    if (f !== null && (f < STYLE_APERTURE_MIN || f > STYLE_APERTURE_MAX)) {
+      return { ok: false, message: `Apertures must be between f/${STYLE_APERTURE_MIN} and f/${STYLE_APERTURE_MAX}.` };
+    }
+  }
+  const setApertures = apertureChain.filter((f): f is number => f !== null);
+  for (let i = 1; i < setApertures.length; i++) {
+    if (setApertures[i - 1] > setApertures[i]) {
+      return {
+        ok: false,
+        message: "apertureBandWide must be at most aperturePreferred, and aperturePreferred at most apertureBandNarrow.",
+      };
+    }
+  }
+  if (isoPreferred !== null && isoPreferred < isoBase) {
+    return { ok: false, message: "isoPreferred must be at least isoBase." };
+  }
+  if (isoSoftMax !== null && isoSoftMax < (isoPreferred ?? isoBase)) {
+    return { ok: false, message: "isoSoftMax must be at least isoPreferred." };
+  }
+  if (
+    handheldFloorMinS !== null &&
+    (handheldFloorMinS < STYLE_FLOOR_FASTEST_S || handheldFloorMinS > STYLE_FLOOR_SLOWEST_S)
+  ) {
+    return { ok: false, message: "handheldFloorMinS must be between 1/250 and 1/15 of a second." };
+  }
+  return { ok: true, style };
+}
+
 export function validateStructuredProfile(body: unknown, raw: unknown): Validation {
   if (body !== null && (typeof body !== "string" || body.length > MAX_LABEL_LENGTH)) {
     return { ok: false, message: `body must be a string of ${MAX_LABEL_LENGTH} characters or fewer, or null.` };
@@ -150,8 +221,21 @@ export function validateStructuredProfile(body: unknown, raw: unknown): Validati
     lenses.push(result.lens);
   }
 
+  const styleResult = validateStyle(r, isoBase);
+  if (!styleResult.ok) return styleResult;
+
   return {
     ok: true,
-    value: { body: body as string | null, cropFactor, ibisStops, isoBase, isoMode, isoValue, isoMax, lenses },
+    value: {
+      body: body as string | null,
+      cropFactor,
+      ibisStops,
+      isoBase,
+      isoMode,
+      isoValue,
+      isoMax,
+      lenses,
+      ...(styleResult.style ? { style: styleResult.style } : {}),
+    },
   };
 }

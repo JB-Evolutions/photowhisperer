@@ -18,6 +18,7 @@ import {
   LADDER_INTENT,
   LADDER_MOTION,
   LADDER_SUPPORT,
+  LIVE_SOLVE_OPTS,
   checkLadderRun,
   gearFixture,
   ladderFinding,
@@ -105,15 +106,18 @@ describe("effectiveIsoCeiling is the only ceiling in play", () => {
     };
     expect(effectiveIsoCeiling(probeBody)).toBe(1600);
 
-    const raw = solveExposure({
-      sceneEv: darkEntry().groundTruth.ev100,
-      intent: LADDER_INTENT,
-      focalMm: LADDER_FOCAL_MM,
-      body: probeBody,
-      lens: gearFixture("zoom_f56_auto").lens,
-      motion: LADDER_MOTION,
-      support: LADDER_SUPPORT,
-    });
+    const raw = solveExposure(
+      {
+        sceneEv: darkEntry().groundTruth.ev100,
+        intent: LADDER_INTENT,
+        focalMm: LADDER_FOCAL_MM,
+        body: probeBody,
+        lens: gearFixture("zoom_f56_auto").lens,
+        motion: LADDER_MOTION,
+        support: LADDER_SUPPORT,
+      },
+      LIVE_SOLVE_OPTS
+    );
 
     const withCeiling = roundForFixture(raw, { body: probeBody });
     const withoutCeiling = roundToCameraSteps(raw, Infinity);
@@ -181,9 +185,14 @@ describe("declared shortfall", () => {
 // stop for display honesty and still returns shortfallStops: 0, so the triple
 // is fractionally underexposed without saying so. It is reported as a finding
 // and never gated — src/ is not this harness's to change.
-describe("undeclared aperture rounding", () => {
+//
+// It lives in the Wave 1 ladder only (opts null below). The live anchored
+// solve holds a fast prime at its preferred aperture in sun instead of opening
+// it wide and stopping back down, and its own stop-down is rounded by
+// roundToCameraSteps, which declares the loss.
+describe("undeclared aperture rounding (Wave 1 ladder)", () => {
   const sunOnAFastPrime = () =>
-    runLadder(entryById("fx-daylight-direct-sun-park"), gearFixture("prime_f18_auto"));
+    runLadder(entryById("fx-daylight-direct-sun-park"), gearFixture("prime_f18_auto"), null);
 
   it("is reported where the solver stops a fast lens down past its widest", () => {
     const run = sunOnAFastPrime();
@@ -211,15 +220,38 @@ describe("undeclared aperture rounding", () => {
     expect(ladderFinding(sunOnAFastPrime(), gearFixture("prime_f18_auto"))).not.toBeNull();
     expect(
       ladderFinding(
-        runLadder(entryById("fx-night-moonlit-field"), gearFixture("zoom_f56_auto")),
+        runLadder(entryById("fx-night-moonlit-field"), gearFixture("zoom_f56_auto"), null),
         gearFixture("zoom_f56_auto")
       )
     ).toBeNull();
   });
 
-  it("is reported, not gated: the sweep still passes", () => {
+  it("is gone on the live path: the sun on a fast prime is held at the f/4 anchor", () => {
+    const fixture = gearFixture("prime_f18_auto");
+    const run = runLadder(entryById("fx-daylight-direct-sun-park"), fixture);
+    expect(run.raw.aperture).toBe(4);
+    expect(ladderFinding(run, fixture)).toBeNull();
+  });
+
+  it("gives a live run no slack: a 0.05-stop undeclared gap is a violation", () => {
+    // f/4 on the f/1.8 prime is narrower than the lens's widest, the shape the
+    // Wave 1 allowance covers (here up to 2·log2(4/3.9) ≈ 0.073 stops). On the
+    // live path it must not apply.
+    const fixture = gearFixture("prime_f18_auto");
+    const live = runLadder(entryById("fx-daylight-direct-sun-park"), fixture);
+    expect(live.solve).toBe("live");
+    const tampered = {
+      ...live,
+      rounded: { ...live.rounded, shortfallStops: 0 },
+      deliveredShortfallStops: 0.05,
+    };
+    expect(checkLadderRun(tampered, fixture).join("\n")).toContain("declares no shortfall");
+    expect(checkLadderRun({ ...tampered, solve: "wave1" as const }, fixture)).toEqual([]);
+  });
+
+  it("the live sweep passes with no findings", () => {
     const { violations, findings } = runLadderSweep(entries);
-    expect(findings.length).toBeGreaterThan(0);
+    expect(findings).toEqual([]);
     expect(violations).toEqual([]);
   });
 });
