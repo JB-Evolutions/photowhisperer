@@ -32,6 +32,7 @@ import {
   CLARIFICATION_QUESTION,
   HIGHLIGHT_WARNING,
   WIDEST_APERTURE_LABEL,
+  apertureUnverifiedLine,
 } from "../orchestrate";
 import type { GearProfile, ImageInput } from "../types";
 import { HDR_ASSUMPTION, SCENE_CLASS_ASSUMPTION } from "../../lib/exposure/ev";
@@ -91,15 +92,21 @@ describe("getSettings", () => {
     mockCreate.mockReset();
   });
 
-  it("1: ok scene, no profile → unknown lens renders 'widest your lens allows', rounded 1/2500 at ISO 100", async () => {
+  it("1: ok scene, no profile → unknown lens solved at a numeric f/4 with the unverified line, rounded 1/2500 at ISO 100", async () => {
     mockCreate.mockResolvedValue(okScene());
 
     const result = await getSettings("Outdoor portrait, sunny");
 
     expect(result.status).toBe("ok");
     if (result.status === "ok") {
-      expect(result.aperture).toBe(WIDEST_APERTURE_LABEL);
-      expect(result.aperture).toBe("widest your lens allows");
+      expect(result.aperture).toBe("f/4");
+      expect(result.assumptions).toContain(apertureUnverifiedLine(4));
+      expect(result.assumptions).toContain(
+        "We couldn't confirm your lens opens to f/4. If it doesn't, use its widest setting and raise ISO to match."
+      );
+      // The aperture is a number, so the lens line no longer promises "widest".
+      expect(result.assumptions).toContain("No lens in your camera profile.");
+      expect(result.assumptions.some((a) => a.includes(WIDEST_APERTURE_LABEL))).toBe(false);
       // Solver's exact 1/2048 is snapped faster to the camera step.
       expect(result.shutter_speed).toBe("1/2500");
       expect(result.iso).toBe(100);
@@ -608,7 +615,8 @@ describe("getSettings", () => {
 
       expect(result.status).toBe("ok");
       if (result.status === "ok") {
-        expect(result.aperture).toBe(WIDEST_APERTURE_LABEL);
+        expect(result.aperture).toBe("f/4");
+        expect(result.assumptions).toContain(apertureUnverifiedLine(4));
         expect(result.assumptions.some((a) => a.includes("None of your lenses is known to cover 200mm"))).toBe(true);
         expect(result.assumptions.some((a) => a.includes("crop factor not set"))).toBe(true);
       }
@@ -799,5 +807,169 @@ describe("text inference reaches the solver", () => {
     expect(result.status === "ok" && result.assumptions).toContain(
       'Light read as a moonlit night from "moonlit".'
     );
+  });
+});
+
+// ─── The anchored solve on the live path ─────────────────────────────────────
+describe("anchored solve: aperture and ISO are anchors, shutter follows", () => {
+  const solveSpy = vi.mocked(solveExposure);
+  const FIFTY_PRIME = parseLensString("50mm f/1.8");
+  const PRIME_GEAR: GearProfile = { body: AUTO_BODY, lenses: [FIFTY_PRIME] };
+
+  // Exposure the wire triple delivers, in stops: log2(t · ISO / N²).
+  function wireExposureStops(r: { aperture: string | null; shutter_speed: string; iso: number }): number {
+    const n = Number((r.aperture ?? "f/4").replace("f/", ""));
+    const t = r.shutter_speed.startsWith("1/") ? 1 / Number(r.shutter_speed.slice(2)) : parseFloat(r.shutter_speed);
+    return Math.log2((t * r.iso) / (n * n));
+  }
+
+  beforeEach(() => {
+    mockCreate.mockReset();
+    solveSpy.mockClear();
+  });
+
+  it("every live solve passes opts with a style", async () => {
+    mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50 }));
+
+    await getSettings("a portrait", PRIME_GEAR, null, { condition: "overcast" });
+    await getSettings("Outdoor portrait, sunny");
+
+    expect(solveSpy).toHaveBeenCalledTimes(2);
+    for (const call of solveSpy.mock.calls) {
+      expect(call[1]).toBeDefined();
+      expect(call[1]?.style).toBeDefined();
+    }
+  });
+
+  it("overcast, known f/1.8 prime, no preset → f/4, not f/1.8", async () => {
+    mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50 }));
+
+    const result = await getSettings("a portrait", PRIME_GEAR, null, { condition: "overcast" });
+
+    expect(solveSpy.mock.calls[0][1]?.preset).toBeUndefined();
+    expect(result.status === "ok" && result.aperture).toBe("f/4");
+    // A known lens that reaches f/4 needs no caveat.
+    expect(result.status === "ok" && result.assumptions.some((a) => a.startsWith("We couldn't confirm"))).toBe(false);
+  });
+
+  it("condition moon_subject → preset moon → f/11", async () => {
+    mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50 }));
+
+    const result = await getSettings("the moon", PRIME_GEAR, null, { condition: "moon_subject" });
+
+    expect(solveSpy.mock.calls[0][1]?.preset).toBe("moon");
+    expect(result.status === "ok" && result.aperture).toBe("f/11");
+    expect(result.status === "ok" && result.shortfallStops).toBe(0);
+  });
+
+  it('classifier says "moon" with condition night_moonlit → the preset is ignored', async () => {
+    mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50, aperture_preset: "moon" }));
+
+    const result = await getSettings("a moonlit field", PRIME_GEAR, null, { condition: "night_moonlit" });
+
+    expect(result.status).toBe("ok");
+    expect(solveSpy.mock.calls[0][1]?.preset).toBeUndefined();
+    // Solved as the dark field it is: opened right up, not stopped down for the moon.
+    expect(result.status === "ok" && result.aperture).toBe("f/1.8");
+  });
+
+  it("an unknown preset from the classifier is read as none, not as an error", async () => {
+    mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50, aperture_preset: "astro" }));
+
+    const result = await getSettings("a portrait", PRIME_GEAR, null, { condition: "overcast" });
+
+    expect(result.status).toBe("ok");
+    expect(solveSpy.mock.calls[0][1]?.preset).toBeUndefined();
+  });
+
+  it('classifier preset "landscape" at golden_hour → aperture stays f/8, ISO rises', async () => {
+    mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50, aperture_preset: "landscape" }));
+
+    const result = await getSettings("hills at sunset", PRIME_GEAR, null, { condition: "golden_hour" });
+
+    expect(solveSpy.mock.calls[0][1]?.preset).toBe("landscape");
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.aperture).toBe("f/8");
+      expect(result.iso).toBeGreaterThan(100);
+      expect(result.shortfallStops).toBe(0);
+    }
+  });
+
+  it("a profile with iso_preferred 200 → ISO 200 in direct_sun", async () => {
+    mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50 }));
+    const gear: GearProfile = {
+      ...PRIME_GEAR,
+      style: {
+        aperturePreferred: null,
+        apertureBandWide: null,
+        apertureBandNarrow: null,
+        isoPreferred: 200,
+        isoSoftMax: null,
+        handheldFloorMinS: null,
+      },
+    };
+
+    const result = await getSettings("a portrait", gear, null, { condition: "direct_sun" });
+
+    expect(solveSpy.mock.calls[0][1]?.style.isoPreferred).toBe(200);
+    expect(result.status === "ok" && result.iso).toBe(200);
+  });
+
+  it("night_no_street on the 18-55 at 55mm → shortfallStops > 0 and the assumptions say why", async () => {
+    mockCreate.mockResolvedValue(okScene({ focal_length_mm: 55 }));
+    const gear: GearProfile = { body: AUTO_BODY, lenses: [parseLensString("Sony 18-55 f/3.5-5.6")] };
+
+    const result = await getSettings("a field", gear, null, { condition: "night_no_street" });
+
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.aperture).toBe("f/5.6");
+      expect(result.shortfallStops).toBeGreaterThan(0);
+      expect(result.assumptions.length).toBeGreaterThan(0);
+      expect(result.assumptions.some((a) => a.includes("underexposed"))).toBe(true);
+      // The solve's own reasons for leaving the user's band ride along verbatim.
+      const escalations = solveSpy.mock.results[0].value.escalations as string[];
+      expect(escalations.length).toBeGreaterThan(0);
+      for (const line of escalations) expect(result.assumptions).toContain(line);
+    }
+  });
+
+  it('preset "deep_sky" on an unknown lens → aperture null on the wire', async () => {
+    mockCreate.mockResolvedValue(okScene({ aperture_preset: "deep_sky" }));
+
+    const result = await getSettings("the milky way", null, null, { condition: "night_no_street" });
+
+    expect(solveSpy.mock.calls[0][1]?.preset).toBe("deep_sky");
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") {
+      expect(result.aperture).toBeNull();
+      // Here, and only here, the lens line still says "widest".
+      expect(result.assumptions).toContain(`No lens in your camera profile — aperture shown as the ${WIDEST_APERTURE_LABEL}.`);
+      expect(result.assumptions.some((a) => a.startsWith("We couldn't confirm"))).toBe(false);
+    }
+  });
+
+  it("brightness intent is applied once: moody and natural differ by exactly one stop", async () => {
+    mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50 }));
+
+    const natural = await getSettings("a portrait", PRIME_GEAR, null, { condition: "overcast", intent: "natural" });
+    const moody = await getSettings("a portrait", PRIME_GEAR, null, { condition: "overcast", intent: "moody" });
+
+    // The solver gets the scene's EV untouched both times; intent is its job alone.
+    expect(solveSpy.mock.calls[0][0].sceneEv).toBe(LIGHT_CONDITION_EV.overcast);
+    expect(solveSpy.mock.calls[1][0].sceneEv).toBe(LIGHT_CONDITION_EV.overcast);
+    expect(natural.status).toBe("ok");
+    expect(moody.status).toBe("ok");
+    // Exactly one stop in the solve itself (unrounded)…
+    const exposure = (sol: { aperture: number | null; shutterS: number; iso: number }) =>
+      Math.log2((sol.shutterS * sol.iso) / (sol.aperture ?? 4) ** 2);
+    const [rawNatural, rawMoody] = solveSpy.mock.results.map((r) => r.value);
+    expect(exposure(rawNatural) - exposure(rawMoody)).toBeCloseTo(1, 9);
+    // …and on the wire to within camera-step rounding (nominal steps: 1/640 vs
+    // 1/1250 is 0.97 of a stop). A double-applied intent would show as two.
+    if (natural.status === "ok" && moody.status === "ok") {
+      expect(Math.abs(wireExposureStops(natural) - wireExposureStops(moody) - 1)).toBeLessThan(1 / 3);
+    }
   });
 });

@@ -8,8 +8,9 @@ import type { CameraProfile, PriorContext } from "../types";
 const hasApiKey = Boolean(process.env.ANTHROPIC_API_KEY);
 const maybeDescribe = hasApiKey ? describe : describe.skip;
 
-function parseApertureFNumber(aperture: string): number {
-  const match = aperture.match(/^f\/([\d.]+)$/);
+// null is "widest your lens allows" — never expected where this is called.
+function parseApertureFNumber(aperture: string | null): number {
+  const match = aperture?.match(/^f\/([\d.]+)$/);
   if (!match) throw new Error(`Unparseable aperture: ${aperture}`);
   return Number(match[1]);
 }

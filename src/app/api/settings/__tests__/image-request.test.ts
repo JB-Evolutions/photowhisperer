@@ -321,12 +321,10 @@ describe("POST /api/settings — photo requests", () => {
     it.each([
       ["image not an object", { image: "nope" }],
       ["jpegBase64 missing", { image: validImage({ jpegBase64: undefined }) }],
-      ["jpegBase64 over 3MB", { image: validImage({ jpegBase64: oversized }) }],
       ["jpegBase64 not base64", { image: validImage({ jpegBase64: "not base64!!" }) }],
       ["jpegBase64 bad padding", { image: validImage({ jpegBase64: JPEG.slice(0, -1) }) }],
       ["jpegBase64 is a PNG", { image: validImage({ jpegBase64: PNG }) }],
       ["thumbnail missing", { image: validImage({ thumbnailBase64: undefined }) }],
-      ["thumbnail oversized", { image: validImage({ thumbnailBase64: "A".repeat(256 * 1024 + 4) }) }],
       ["thumbnail not base64", { image: validImage({ thumbnailBase64: "%%%%" }) }],
       ["thumbnail is a PNG", { image: validImage({ thumbnailBase64: PNG }) }],
       ["exif iso zero", { image: validImage({ exif: { fNumber: 2.8, exposureTimeS: 0.01, iso: 0, exposureBiasEv: 0 } }) }],
@@ -340,6 +338,20 @@ describe("POST /api/settings — photo requests", () => {
 
       expect(res.status).toBe(400);
       expect(await res.json()).toMatchObject({ error: "validation" });
+      expect(limitSpy).not.toHaveBeenCalled();
+      expect(getSettingsSpy).not.toHaveBeenCalled();
+      expect(rpcSpy).not.toHaveBeenCalled();
+      expect(appendMessagesSpy).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["jpegBase64 over 3MB", { image: validImage({ jpegBase64: oversized }) }],
+      ["thumbnail oversized", { image: validImage({ thumbnailBase64: "A".repeat(256 * 1024 + 4) }) }],
+    ])("%s → 413 payload_too_large, not a 400", async (_label, extra) => {
+      const res = await post({ conditions: "portrait", ...extra });
+
+      expect(res.status).toBe(413);
+      expect(await res.json()).toEqual({ error: "payload_too_large" });
       expect(limitSpy).not.toHaveBeenCalled();
       expect(getSettingsSpy).not.toHaveBeenCalled();
       expect(rpcSpy).not.toHaveBeenCalled();
@@ -428,6 +440,24 @@ describe("POST /api/settings — photo requests", () => {
       await post({ conditions: "help" });
 
       expect(getSettingsSpy.mock.calls[0][3]).toMatchObject({ clarificationUsed: false });
+    });
+  });
+
+  describe("aperture null (widest your lens allows)", () => {
+    it("is a valid ok result, sent as null and saved in the same shape", async () => {
+      const unverified =
+        "We couldn't confirm your lens opens to f/2.8. If it doesn't, use its widest setting and raise ISO to match.";
+      getSettingsSpy.mockResolvedValue({ ...OK_RESULT, aperture: null, assumptions: [unverified] });
+
+      const res = await post({ conditions: "the milky way" });
+      const body = await res.json();
+
+      expect(res.status).toBe(200);
+      expect(body.status).toBe("ok");
+      expect(body.aperture).toBeNull();
+      expect(body.assumptions).toEqual([unverified]);
+      const saved = appendMessagesSpy.mock.calls[0][2] as Record<string, unknown>;
+      expect(saved).toEqual(body);
     });
   });
 });

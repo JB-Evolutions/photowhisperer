@@ -32,6 +32,8 @@ export async function saveStructuredProfile(
       isoMax: input.isoMax,
     },
     lenses: input.lenses,
+    // Absent → upsertGearProfile leaves the style columns as they are.
+    ...(input.style ? { style: input.style } : {}),
   });
 }
 

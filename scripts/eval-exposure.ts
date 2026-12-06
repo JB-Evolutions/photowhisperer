@@ -46,10 +46,12 @@ import {
   UNKNOWN_LENS_NOTIONAL_APERTURE,
 } from "../src/calculator/constants";
 import { formatAperture, formatShutter } from "../src/calculator/format";
+import type { AnchoredOpts } from "../src/calculator/anchored";
 import { solveExposure } from "../src/calculator/ladder";
 import { roundToCameraSteps } from "../src/calculator/round";
 import {
   DEFAULT_ISO_CEILING,
+  DEFAULT_SHOOTING_STYLE,
   INTENT_STOPS,
   LIGHT_CONDITION_EV,
   effectiveIsoCeiling,
@@ -277,6 +279,12 @@ export function roundForFixture(
 
 // ─── Mode 1: the ladder sweep ─────────────────────────────────────────────────
 
+// The opts production solves with (src/api/orchestrate.ts solveAndFormat) for
+// a profile with no stored style and no preset, so the harness measures the
+// live anchored path rather than the Wave 1 ladder. Fixture bodies all have
+// isoBase 100, which is where resolveShootingStyle would put isoPreferred.
+export const LIVE_SOLVE_OPTS: AnchoredOpts = { style: DEFAULT_SHOOTING_STYLE };
+
 export type LadderRun = {
   entryId: string;
   fixtureId: GearFixtureId;
@@ -295,17 +303,27 @@ export type LadderRun = {
   recAbsError: number;
 };
 
-export function runLadder(entry: CorpusEntry, fixture: GearFixture): LadderRun {
+// opts null runs the Wave 1 wide-open-first ladder, which production no
+// longer calls; kept so the LADDER_UNDECLARED_APERTURE_ROUNDING finding can
+// still be reproduced against the code that has the defect.
+export function runLadder(
+  entry: CorpusEntry,
+  fixture: GearFixture,
+  opts: AnchoredOpts | null = LIVE_SOLVE_OPTS
+): LadderRun {
   const sceneEv = entry.groundTruth.ev100;
-  const raw = solveExposure({
-    sceneEv,
-    intent: LADDER_INTENT,
-    focalMm: fixture.focalMm,
-    body: fixture.body,
-    lens: fixture.lens,
-    motion: LADDER_MOTION,
-    support: LADDER_SUPPORT,
-  });
+  const raw = solveExposure(
+    {
+      sceneEv,
+      intent: LADDER_INTENT,
+      focalMm: fixture.focalMm,
+      body: fixture.body,
+      lens: fixture.lens,
+      motion: LADDER_MOTION,
+      support: LADDER_SUPPORT,
+    },
+    opts ?? undefined
+  );
   const isoCeiling = effectiveIsoCeiling(fixture.body);
   const rounded = roundForFixture(raw, fixture);
   const targetEv = sceneEv - INTENT_STOPS[LADDER_INTENT];
@@ -1135,15 +1153,18 @@ export function scoreRecommendations(
   const out: Record<string, number> = {};
   for (const fixture of GEAR_FIXTURES) {
     const focalMm = clampFocal(fixture.lens, scene.focalMm ?? fixture.focalMm);
-    const raw = solveExposure({
-      sceneEv: estimatedEv,
-      intent: LADDER_INTENT,
-      focalMm,
-      body: fixture.body,
-      lens: fixture.lens,
-      motion: scene.motion,
-      support: scene.support,
-    });
+    const raw = solveExposure(
+      {
+        sceneEv: estimatedEv,
+        intent: LADDER_INTENT,
+        focalMm,
+        body: fixture.body,
+        lens: fixture.lens,
+        motion: scene.motion,
+        support: scene.support,
+      },
+      LIVE_SOLVE_OPTS
+    );
     const rounded = roundForFixture(raw, fixture);
     out[fixture.id] = recAbsError(settingsEv100(rounded), groundTruthEv, rounded.shortfallStops);
   }

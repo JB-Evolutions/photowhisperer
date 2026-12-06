@@ -73,37 +73,52 @@ function isFiniteNumber(v: unknown): v is number {
   return typeof v === "number" && Number.isFinite(v);
 }
 
-// Returns an error message, or null when value is plausibly a JPEG within size.
+// An image over its byte limit is not malformed, it is too big: 413, the
+// same status the platform gives a body it refuses outright, so the client
+// has one branch for both (settingsClient.ts, res.status === 413).
+function payloadTooLarge(): { ok: false; response: NextResponse } {
+  return {
+    ok: false,
+    response: NextResponse.json({ error: "payload_too_large" }, { status: 413 }),
+  };
+}
+
+type ImageFieldError = { tooLarge: true } | { tooLarge: false; message: string };
+
+// Returns what is wrong, or null when value is plausibly a JPEG within size.
 // base64 is ASCII, so string length is the byte count.
-function jpegBase64Error(value: unknown, maxBytes: number, field: string): string | null {
+function jpegBase64Error(value: unknown, maxBytes: number, field: string): ImageFieldError | null {
+  const invalid = (message: string): ImageFieldError => ({ tooLarge: false, message });
   if (typeof value !== "string" || value.length === 0) {
-    return `${field} must be a non-empty base64 string.`;
+    return invalid(`${field} must be a non-empty base64 string.`);
   }
   if (value.length > maxBytes) {
-    return `${field} must be ${maxBytes} bytes or fewer.`;
+    return { tooLarge: true };
   }
   if (value.length % 4 !== 0 || !BASE64_RE.test(value)) {
-    return `${field} must be valid base64.`;
+    return invalid(`${field} must be valid base64.`);
   }
   // JPEG start-of-image marker FF D8 FF. 8 base64 chars decode to 6 bytes.
   const head = Buffer.from(value.slice(0, 8), "base64");
   if (head.length < 3 || head[0] !== 0xff || head[1] !== 0xd8 || head[2] !== 0xff) {
-    return `${field} must be a JPEG image.`;
+    return invalid(`${field} must be a JPEG image.`);
   }
   return null;
 }
 
-function validateImage(raw: unknown): { ok: true; value: ImagePayload } | { ok: false; message: string } {
+function validateImage(
+  raw: unknown
+): { ok: true; value: ImagePayload } | { ok: false; message: string } | { ok: false; tooLarge: true } {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return { ok: false, message: "image must be an object." };
   }
   const { jpegBase64, thumbnailBase64, exif, rawExifFlags, histogram } = raw as Record<string, unknown>;
 
   const jpegError = jpegBase64Error(jpegBase64, MAX_OUTPUT_BASE64_BYTES, "image.jpegBase64");
-  if (jpegError) return { ok: false, message: jpegError };
+  if (jpegError) return jpegError.tooLarge ? { ok: false, tooLarge: true } : { ok: false, message: jpegError.message };
   // Validated whether or not thumbnails are persisted.
   const thumbError = jpegBase64Error(thumbnailBase64, MAX_THUMBNAIL_BASE64_BYTES, "image.thumbnailBase64");
-  if (thumbError) return { ok: false, message: thumbError };
+  if (thumbError) return thumbError.tooLarge ? { ok: false, tooLarge: true } : { ok: false, message: thumbError.message };
 
   let exifValue: ImageInput["exif"] = null;
   if (exif !== null) {
@@ -221,7 +236,7 @@ function validateBody(body: unknown): ValidateBodyResult {
   let imageValue: ImagePayload | undefined;
   if (image !== undefined) {
     const result = validateImage(image);
-    if (!result.ok) return validationError(result.message);
+    if (!result.ok) return "tooLarge" in result ? payloadTooLarge() : validationError(result.message);
     imageValue = result.value;
   }
 
@@ -325,7 +340,7 @@ function isValidOrchestrateResult(result: OrchestrateResult): boolean {
     case "ok":
       return (
         typeof result.iso === "number" &&
-        typeof result.aperture === "string" &&
+        (result.aperture === null || typeof result.aperture === "string") &&
         typeof result.shutter_speed === "string" &&
         typeof result.white_balance === "string" &&
         (result.color_temperature === null ||

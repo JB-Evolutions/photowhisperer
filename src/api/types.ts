@@ -11,10 +11,24 @@ export type CameraProfile = {
   notes: string | null;
 };
 
-// Structured profile the exposure ladder consumes.
+// The user's stored shooting style (camera_profiles, 016). Every field null
+// means "not chosen": resolveShootingStyle in src/lib/camera-profile.ts fills
+// each one from DEFAULT_SHOOTING_STYLE (isoPreferred from body.isoBase).
+export type StoredShootingStyle = {
+  aperturePreferred: number | null;
+  apertureBandWide: number | null;
+  apertureBandNarrow: number | null;
+  isoPreferred: number | null;
+  isoSoftMax: number | null;
+  handheldFloorMinS: number | null;
+};
+
+// Structured profile the exposure ladder consumes. style is absent on a
+// profile built without one (legacy free text, no row, 016 not applied).
 export type GearProfile = {
   body: BodyProfile;
   lenses: LensProfile[];
+  style?: StoredShootingStyle;
 };
 
 export type PriorContext = {
