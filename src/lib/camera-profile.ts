@@ -149,12 +149,6 @@ export function resolveShootingStyle(
   };
 }
 
-// "capped" means "capped at isoMax". With no isoMax there is no cap, which is
-// what "auto" already says — and 015's CHECK refuses capped with a NULL max.
-export function normaliseIsoMode(body: BodyProfile): BodyProfile {
-  return body.isoMode === "capped" && body.isoMax === null ? { ...body, isoMode: "auto" } : body;
-}
-
 function lensRow(userId: string, lens: LensProfile, ordinal: number) {
   return {
     user_id: userId,
@@ -340,8 +334,7 @@ export async function upsertGearProfile(
   gear: GearProfile
 ): Promise<void> {
   const supabase = await createServerClient();
-  const { lenses, style } = gear;
-  const body = normaliseIsoMode(gear.body);
+  const { body, lenses, style } = gear;
 
   const styleColumns: Record<string, number | null> = {};
   if (style) {

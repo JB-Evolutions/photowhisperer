@@ -233,6 +233,22 @@ describe("undeclared aperture rounding (Wave 1 ladder)", () => {
     expect(ladderFinding(run, fixture)).toBeNull();
   });
 
+  it("gives a live run no slack: a 0.05-stop undeclared gap is a violation", () => {
+    // f/4 on the f/1.8 prime is narrower than the lens's widest, the shape the
+    // Wave 1 allowance covers (here up to 2·log2(4/3.9) ≈ 0.073 stops). On the
+    // live path it must not apply.
+    const fixture = gearFixture("prime_f18_auto");
+    const live = runLadder(entryById("fx-daylight-direct-sun-park"), fixture);
+    expect(live.solve).toBe("live");
+    const tampered = {
+      ...live,
+      rounded: { ...live.rounded, shortfallStops: 0 },
+      deliveredShortfallStops: 0.05,
+    };
+    expect(checkLadderRun(tampered, fixture).join("\n")).toContain("declares no shortfall");
+    expect(checkLadderRun({ ...tampered, solve: "wave1" as const }, fixture)).toEqual([]);
+  });
+
   it("the live sweep passes with no findings", () => {
     const { violations, findings } = runLadderSweep(entries);
     expect(findings).toEqual([]);

@@ -8,7 +8,7 @@ import {
   type CameraProfile,
 } from "@/lib/camera-profile";
 import { validateStructuredProfile } from "./structured";
-import { loadStructuredProfile, saveStructuredProfile } from "./persist";
+import { loadStructuredProfile, saveStructuredProfile, type StructuredProfileView } from "./persist";
 
 const VALID_FLASH = new Set(["none", "speedlight", "studio"]);
 
@@ -110,14 +110,24 @@ export async function GET() {
   try {
     const profile = await getCameraProfile(user.id);
     // Structured fields are additive: a failed read must not break the
-    // legacy profile response.
-    let structured = null;
+    // legacy profile response. On a failure all three are null — there is
+    // nothing read to resolve a style from.
+    let view: { [K in keyof StructuredProfileView]: StructuredProfileView[K] | null } = {
+      structured: null,
+      style: null,
+      styleResolved: null,
+    };
     try {
-      structured = await loadStructuredProfile(user.id);
+      view = await loadStructuredProfile(user.id);
     } catch (err) {
       console.error("GET /api/camera-profile structured read failure:", err);
     }
-    return NextResponse.json({ profile, structured });
+    return NextResponse.json({
+      profile,
+      structured: view.structured,
+      style: view.style,
+      styleResolved: view.styleResolved,
+    });
   } catch (err) {
     console.error("GET /api/camera-profile failure:", err);
     return NextResponse.json(

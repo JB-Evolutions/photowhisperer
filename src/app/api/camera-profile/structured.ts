@@ -207,8 +207,9 @@ export function validateStructuredProfile(body: unknown, raw: unknown): Validati
   if (isoMode === "locked" && isoValue === null) {
     return { ok: false, message: "isoValue is required when isoMode is 'locked'." };
   }
-  // capped with no cap is auto: there is nothing to cap at.
-  const savedIsoMode: BodyProfile["isoMode"] = isoMode === "capped" && isoMax === null ? "auto" : isoMode;
+  if (isoMode === "capped" && isoMax === null) {
+    return { ok: false, message: "isoMax is required when isoMode is 'capped'." };
+  }
 
   if (!Array.isArray(r.lenses) || r.lenses.length > MAX_LENSES) {
     return { ok: false, message: `lenses must be an array of at most ${MAX_LENSES} lenses.` };
@@ -230,7 +231,7 @@ export function validateStructuredProfile(body: unknown, raw: unknown): Validati
       cropFactor,
       ibisStops,
       isoBase,
-      isoMode: savedIsoMode,
+      isoMode,
       isoValue,
       isoMax,
       lenses,

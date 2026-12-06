@@ -83,12 +83,26 @@ const WHITE_BALANCES: readonly WhiteBalance[] = [
 const LIGHTING_DIRECTIONS = ["front", "side", "back", "top", "diffuse", "unknown"] as const;
 type LightingDirection = (typeof LIGHTING_DIRECTIONS)[number];
 const LIGHT_CONDITIONS = Object.keys(LIGHT_CONDITION_EV) as readonly LightCondition[];
-// The presets the classifier may name. "moon" is deliberately absent: it is
-// reached only from the moon_subject light condition (see presetFor), because
-// a model that mislabels a moonlit landscape as the moon would hand the solver
-// the moon's EV and a black frame. "general" is absent because it is what no
-// preset already means.
-const CLASSIFIER_PRESETS: readonly AperturePreset[] = ["portrait", "landscape", "macro", "sunstar", "deep_sky"];
+// The classifier names a shot_type (what kind of picture it is); code maps it
+// to the aperture preset. The model never sees the word "aperture" in its
+// schema. "moon" is deliberately absent: it is reached only from the
+// moon_subject light condition (see presetFor), because a model that
+// mislabels a moonlit landscape as the moon would hand the solver the moon's
+// EV and a black frame. "general" is absent because it is what no preset
+// already means. Any value not listed here reads as no preset.
+const SHOT_TYPE_PRESET: Readonly<Record<string, AperturePreset>> = {
+  portrait: "portrait",
+  landscape: "landscape",
+  macro: "macro",
+  sunstar: "sunstar",
+  deep_sky: "deep_sky",
+};
+
+function presetFromShotType(shotType: unknown): AperturePreset | null {
+  return typeof shotType === "string" && Object.hasOwn(SHOT_TYPE_PRESET, shotType)
+    ? SHOT_TYPE_PRESET[shotType]
+    : null;
+}
 const VERDICTS = Object.keys(SUBJECT_OFFSET_STOPS) as readonly SubjectExposureVerdict[];
 export const BRIGHTNESS_INTENTS = Object.keys(INTENT_STOPS) as readonly BrightnessIntent[];
 
@@ -105,9 +119,9 @@ type ClassifiedScene = {
   defaulted: string[];
   subject_exposure_verdict: SubjectExposureVerdict | null;
   condition: LightCondition | null;
-  // The model's kind-of-shot label. Anything outside CLASSIFIER_PRESETS,
-  // "moon" included, is read as null rather than failing the response.
-  aperture_preset: AperturePreset | null;
+  // The model's shot_type, mapped by presetFromShotType. Anything it doesn't
+  // map, "moon" included, is null rather than failing the response.
+  shot_preset: AperturePreset | null;
   // Overwritten from resolveSceneEv before solving; never read from the model.
   scene_ev: number | null;
 };
@@ -124,7 +138,7 @@ function validateOkScene(obj: Record<string, unknown>): ClassifiedScene | null {
     defaulted,
     subject_exposure_verdict,
     condition,
-    aperture_preset,
+    shot_type,
   } = obj;
 
   if (!MOTIONS.includes(motion as SubjectMotion)) return null;
@@ -179,9 +193,7 @@ function validateOkScene(obj: Record<string, unknown>): ClassifiedScene | null {
     subject_exposure_verdict:
       subject_exposure_verdict != null ? (subject_exposure_verdict as SubjectExposureVerdict) : null,
     condition: condition != null ? (condition as LightCondition) : null,
-    aperture_preset: CLASSIFIER_PRESETS.includes(aperture_preset as AperturePreset)
-      ? (aperture_preset as AperturePreset)
-      : null,
+    shot_preset: presetFromShotType(shot_type),
     scene_ev: null,
   };
 }
@@ -199,7 +211,7 @@ const UNSPECIFIED_SCENE: ClassifiedScene = {
   defaulted: ["motion", "support", "white_balance"],
   subject_exposure_verdict: null,
   condition: null,
-  aperture_preset: null,
+  shot_preset: null,
   scene_ev: null,
 };
 
@@ -434,8 +446,7 @@ export function apertureUnverifiedLine(aperture: number): string {
 
 // Where the solve's aperture anchor comes from:
 //   a. the moon_subject light condition → "moon", and nothing else reaches it
-//   b. otherwise the classifier's kind-of-shot label (already filtered to
-//      CLASSIFIER_PRESETS by validateOkScene)
+//   b. otherwise the classifier's shot_type, mapped by presetFromShotType
 //   c. neither → no preset; the user's preferred aperture holds
 // lightCondition is the condition whose EV the solve actually runs on. A
 // measured (EXIF) EV has none, so a stated moon_subject never overrides a
@@ -474,7 +485,7 @@ function solveAndFormat(args: {
     },
     {
       style: resolveShootingStyle(gear, body),
-      preset: presetFor(lightCondition, scene.aperture_preset),
+      preset: presetFor(lightCondition, scene.shot_preset),
     }
   );
   // Rounded BEFORE anything reaches the response: the user dials camera steps.

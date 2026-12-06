@@ -36,6 +36,7 @@ import {
 } from "../orchestrate";
 import type { GearProfile, ImageInput } from "../types";
 import { HDR_ASSUMPTION, SCENE_CLASS_ASSUMPTION } from "../../lib/exposure/ev";
+import { buildClassifierPrompt } from "../classifierPrompt";
 import { parseLensString } from "../../lib/lens/parse";
 import {
   CAMERA_APERTURE_STEPS,
@@ -863,7 +864,7 @@ describe("anchored solve: aperture and ISO are anchors, shutter follows", () => 
   });
 
   it('classifier says "moon" with condition night_moonlit → the preset is ignored', async () => {
-    mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50, aperture_preset: "moon" }));
+    mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50, shot_type: "moon" }));
 
     const result = await getSettings("a moonlit field", PRIME_GEAR, null, { condition: "night_moonlit" });
 
@@ -873,17 +874,28 @@ describe("anchored solve: aperture and ISO are anchors, shutter follows", () => 
     expect(result.status === "ok" && result.aperture).toBe("f/1.8");
   });
 
-  it("an unknown preset from the classifier is read as none, not as an error", async () => {
-    mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50, aperture_preset: "astro" }));
+  it.each([["astro"], ["constructor"], ["toString"], [7], ["general"]])(
+    "a shot_type the code doesn't map (%j) is read as no preset, not as an error",
+    async (shotType) => {
+      mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50, shot_type: shotType }));
 
-    const result = await getSettings("a portrait", PRIME_GEAR, null, { condition: "overcast" });
+      const result = await getSettings("a portrait", PRIME_GEAR, null, { condition: "overcast" });
 
-    expect(result.status).toBe("ok");
+      expect(result.status).toBe("ok");
+      expect(solveSpy.mock.calls[0][1]?.preset).toBeUndefined();
+    }
+  );
+
+  it("the old field name is not read: aperture_preset from the model does nothing", async () => {
+    mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50, aperture_preset: "landscape" }));
+
+    await getSettings("hills at sunset", PRIME_GEAR, null, { condition: "golden_hour" });
+
     expect(solveSpy.mock.calls[0][1]?.preset).toBeUndefined();
   });
 
   it('classifier preset "landscape" at golden_hour → aperture stays f/8, ISO rises', async () => {
-    mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50, aperture_preset: "landscape" }));
+    mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50, shot_type: "landscape" }));
 
     const result = await getSettings("hills at sunset", PRIME_GEAR, null, { condition: "golden_hour" });
 
@@ -936,7 +948,7 @@ describe("anchored solve: aperture and ISO are anchors, shutter follows", () => 
   });
 
   it('preset "deep_sky" on an unknown lens → aperture null on the wire', async () => {
-    mockCreate.mockResolvedValue(okScene({ aperture_preset: "deep_sky" }));
+    mockCreate.mockResolvedValue(okScene({ shot_type: "deep_sky" }));
 
     const result = await getSettings("the milky way", null, null, { condition: "night_no_street" });
 
@@ -970,6 +982,34 @@ describe("anchored solve: aperture and ISO are anchors, shutter follows", () => 
     // 1/1250 is 0.97 of a stop). A double-applied intent would show as two.
     if (natural.status === "ok" && moody.status === "ok") {
       expect(Math.abs(wireExposureStops(natural) - wireExposureStops(moody) - 1)).toBeLessThan(1 / 3);
+    }
+  });
+});
+
+describe("classifier prompt: shot_type, never aperture", () => {
+  const prompts = [
+    ["text", buildClassifierPrompt(null)],
+    ["photo, no EXIF", buildClassifierPrompt(null, image())],
+    ["photo, EXIF", buildClassifierPrompt(null, image({ exif: { fNumber: 8, exposureTimeS: 1 / 250, iso: 100, exposureBiasEv: 0 } }))],
+  ] as const;
+
+  it.each(prompts)("%s: the output schema names shot_type and has no \"aperture\" in it", (_label, prompt) => {
+    const schema = prompt.slice(prompt.indexOf("RESPONSE SHAPES"), prompt.indexOf("CLASSIFICATION RULES"));
+    expect(schema).toContain('"shot_type": "portrait" | "landscape" | "macro" | "sunstar" | "deep_sky" | null');
+    expect(schema).not.toMatch(/aperture/i);
+  });
+
+  it.each(prompts)("%s: the only \"aperture\" anywhere is the line forbidding it", (_label, prompt) => {
+    expect(prompt.match(/aperture/gi)).toHaveLength(1);
+    expect(prompt).toContain("Never mention an aperture, shutter speed, ISO, or EV anywhere in your output.");
+  });
+
+  it("describes each shot type by scene, with no f-numbers or arithmetic", () => {
+    const prompt = buildClassifierPrompt(null);
+    const section = prompt.slice(prompt.indexOf("shot_type — "), prompt.indexOf("scene_summary — "));
+    expect(section).not.toMatch(/f\/\d|\d/);
+    for (const t of ["portrait", "landscape", "macro", "sunstar", "deep_sky", "null"]) {
+      expect(section).toContain(`- ${t} = `);
     }
   });
 });

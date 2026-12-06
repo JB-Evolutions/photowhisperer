@@ -294,6 +294,9 @@ export type LadderRun = {
   targetEv: number;
   isoCeiling: number;
   ceilingBound: boolean;
+  // Which solve produced it: "live" is the anchored path production calls,
+  // "wave1" the old wide-open-first ladder (runLadder with opts null).
+  solve: "live" | "wave1";
   raw: ExposureSolution;
   rounded: ExposureSolution;
   deliveredEv: number;
@@ -338,6 +341,7 @@ export function runLadder(
     targetEv,
     isoCeiling,
     ceilingBound: raw.iso >= isoCeiling * (1 - EPSILON),
+    solve: opts === null ? "wave1" : "live",
     raw,
     rounded,
     deliveredEv,
@@ -371,7 +375,11 @@ export type LadderFinding = {
 // `slack` term in checkLadderRun and the LadderFinding type in the same commit
 // — left in place they are a permanent blind spot of up to ~0.15 stops in the
 // one assertion mode 1 exists to make.
+//
+// The defect is in the Wave 1 ladder only, so the allowance is too: a live
+// (anchored) run gets none, and any gap it shows is a violation, not slack.
 function undeclaredApertureAllowance(run: LadderRun, fixture: GearFixture): number {
+  if (run.solve !== "wave1") return 0;
   const lensLimit = apertureAtFocal(fixture.lens, fixture.focalMm);
   if (run.raw.shortfallStops !== 0 || run.raw.aperture === null || lensLimit === null) return 0;
   if (run.raw.aperture <= lensLimit * (1 + EPSILON)) return 0;

@@ -21,7 +21,7 @@ Every response includes "status". Use exactly one of the two shapes below.
   "white_balance": "daylight" | "cloudy" | "shade" | "tungsten" | "fluorescent" | "flash" | "auto",
   "lighting_direction": "front" | "side" | "back" | "top" | "diffuse" | "unknown",
   "highlight_risk": <boolean>,
-  "aperture_preset": "portrait" | "landscape" | "macro" | "sunstar" | "deep_sky" | null,
+  "shot_type": "portrait" | "landscape" | "macro" | "sunstar" | "deep_sky" | null,
   "defaulted": [<see DEFAULTED FIELDS below>],
   "scene_summary": "<one short sentence naming the subject and setting as you understood them>"
 }
@@ -71,7 +71,7 @@ lighting_direction — where the main light comes from relative to the subject:
 
 highlight_risk — true when the frame contains small, much brighter elements that will clip before the subject is exposed: street lamps, shop windows, neon signs, bare bulbs, visible lamps, candle flames, stage lights, a bright window behind an indoor subject, or the sun in frame. False otherwise.
 
-aperture_preset — the KIND OF SHOT, named by what is in the scene. It is a label for the picture, not a camera setting; never explain or qualify it.
+shot_type — the KIND OF SHOT, named by what is in the scene. It is a label for the picture, not a camera setting; never explain or qualify it.
 - portrait = one person or animal is the clear subject, close enough to fill much of the frame, and the background is incidental
 - landscape = a wide view where near and far both matter: scenery, a skyline, a building seen whole, a group spread across a scene
 - macro = a very small subject seen very close: an insect, a flower's centre, a water droplet, jewellery, fine texture

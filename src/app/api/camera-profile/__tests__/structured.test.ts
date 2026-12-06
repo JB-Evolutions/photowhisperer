@@ -54,12 +54,9 @@ describe("validateStructuredProfile", () => {
     expect(validateStructuredProfile(null, { ...valid, ibisStops: 0 }).ok).toBe(true);
   });
 
-  it("requires the ISO that goes with locked mode; capped with no cap is saved as auto", () => {
+  it("requires the ISO that goes with locked and capped modes", () => {
     expect(messageFor(null, { ...valid, isoMode: "locked" })).toMatch(/isoValue is required/);
-    const capped = validateStructuredProfile(null, { ...valid, isoMode: "capped", isoMax: null });
-    expect(capped.ok && capped.value.isoMode).toBe("auto");
-    const realCap = validateStructuredProfile(null, { ...valid, isoMode: "capped", isoMax: 3200 });
-    expect(realCap.ok && realCap.value.isoMode).toBe("capped");
+    expect(messageFor(null, { ...valid, isoMode: "capped" })).toMatch(/isoMax is required/);
     expect(validateStructuredProfile(null, { ...valid, isoMode: "locked", isoValue: 100 }).ok).toBe(true);
   });
 

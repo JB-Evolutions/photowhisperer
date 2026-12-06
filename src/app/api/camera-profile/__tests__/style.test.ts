@@ -29,6 +29,7 @@ const { db, mockCreate } = vi.hoisted(() => {
     camera_lenses: [] as Row[],
     has016: true,
     writes: 0,
+    failLensRead: false,
   };
 
   function builder(table: "camera_profiles" | "camera_lenses") {
@@ -41,6 +42,9 @@ const { db, mockCreate } = vi.hoisted(() => {
       const match = (r: Row) => filters.every(([c, v]) => r[c] === v);
       const missing = (names: string[]) => !db.has016 && table === "camera_profiles" && names.some((c) => STYLE.includes(c));
       if (op === "select") {
+        if (table === "camera_lenses" && db.failLensRead) {
+          return { data: null, error: { code: "XX000", message: "read failed" } };
+        }
         if (cols && missing(cols)) {
           return { data: null, error: { code: "42703", message: "column camera_profiles.aperture_preferred does not exist" } };
         }
@@ -102,7 +106,7 @@ vi.mock("@anthropic-ai/sdk", async (importOriginal) => {
 });
 
 import { NextRequest } from "next/server";
-import { PUT } from "../route";
+import { GET, PUT } from "../route";
 import { getGearProfile, resolveShootingStyle } from "@/lib/camera-profile";
 import { getSettings } from "@/api/orchestrate";
 import { DEFAULT_SHOOTING_STYLE, type BodyProfile } from "@/lib/contract/types";
@@ -169,15 +173,6 @@ describe("shooting style: save path", () => {
     });
     expect(db.writes).toBe(0);
     expect(db.camera_profiles).toEqual([]);
-  });
-
-  it("capped with a null isoMax is saved as auto", async () => {
-    const res = await put({ body: "Canon R6", structured: { ...structured, isoMode: "capped", isoMax: null } });
-
-    expect(res.status).toBe(200);
-    expect(db.camera_profiles[0].iso_mode).toBe("auto");
-    expect(db.camera_profiles[0].iso_max).toBeNull();
-    expect((await getGearProfile("user-1"))?.body.isoMode).toBe("auto");
   });
 
   it("a style is written to its six columns and read back", async () => {
@@ -299,6 +294,95 @@ describe("shooting style: a row without the six columns", () => {
       expect(result.aperture).toBe(`f/${DEFAULT_SHOOTING_STYLE.aperturePreferred}`);
       expect(result.iso).toBe(DEFAULT_SHOOTING_STYLE.isoPreferred);
     }
+    errorSpy.mockRestore();
+  });
+});
+
+describe("GET /api/camera-profile: style and styleResolved", () => {
+  const ALL_NULL = {
+    aperturePreferred: null,
+    apertureBandWide: null,
+    apertureBandNarrow: null,
+    isoPreferred: null,
+    isoSoftMax: null,
+    handheldFloorMinS: null,
+  };
+
+  beforeEach(() => {
+    db.camera_profiles = [];
+    db.camera_lenses = [];
+    db.has016 = true;
+    db.failLensRead = false;
+  });
+
+  async function get() {
+    const res = await GET();
+    expect(res.status).toBe(200);
+    return res.json();
+  }
+
+  it("nothing saved: style all null, styleResolved all defaults", async () => {
+    await put({ body: "Canon R6", structured });
+
+    const body = await get();
+
+    expect(body.style).toEqual(ALL_NULL);
+    expect(body.styleResolved).toEqual(DEFAULT_SHOOTING_STYLE);
+    expect(body.structured.isoBase).toBe(100);
+  });
+
+  it("nothing saved on a base-200 body: styleResolved.isoPreferred follows the body", async () => {
+    await put({ body: "Canon R6", structured: { ...structured, isoBase: 200 } });
+
+    const body = await get();
+
+    expect(body.style).toEqual(ALL_NULL);
+    expect(body.styleResolved).toEqual({ ...DEFAULT_SHOOTING_STYLE, isoPreferred: 200 });
+  });
+
+  it("no profile row at all: structured null, style all null, styleResolved all defaults", async () => {
+    const body = await get();
+
+    expect(body.profile).toBeNull();
+    expect(body.structured).toBeNull();
+    expect(body.style).toEqual(ALL_NULL);
+    expect(body.styleResolved).toEqual(DEFAULT_SHOOTING_STYLE);
+  });
+
+  it("partly saved: the saved values come back, the rest null, and resolve over the defaults", async () => {
+    await put({ body: "Canon R6", structured: { ...structured, aperturePreferred: 5.6, isoPreferred: 200 } });
+
+    const body = await get();
+
+    expect(body.style).toEqual({ ...ALL_NULL, aperturePreferred: 5.6, isoPreferred: 200 });
+    expect(body.styleResolved).toEqual({ ...DEFAULT_SHOOTING_STYLE, aperturePreferred: 5.6, isoPreferred: 200 });
+  });
+
+  it("a pre-016 row: no throw, style all null, styleResolved all defaults", async () => {
+    db.has016 = false;
+    db.camera_profiles.push({ user_id: "user-1", body: "Canon R6", lenses: ["RF 50mm f/1.8"], iso_base: 100, iso_mode: "auto" });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const body = await get();
+
+    expect(body.profile.body).toBe("Canon R6");
+    expect(body.structured.lenses[0].aperWide).toBe(1.8);
+    expect(body.style).toEqual(ALL_NULL);
+    expect(body.styleResolved).toEqual(DEFAULT_SHOOTING_STYLE);
+    errorSpy.mockRestore();
+  });
+
+  it("a failed structured read leaves the legacy profile and nulls all three", async () => {
+    await put({ body: "Canon R6", structured: { ...structured, isoPreferred: 200 } });
+    db.failLensRead = true;
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const body = await get();
+
+    expect(body.profile.body).toBe("Canon R6");
+    expect(body.structured).toBeNull();
+    expect(body.style).toBeNull();
+    expect(body.styleResolved).toBeNull();
     errorSpy.mockRestore();
   });
 });
