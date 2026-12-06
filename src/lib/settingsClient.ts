@@ -37,6 +37,22 @@ export type ClientSettingsResponse =
   // (before any charge). retryAfterSeconds comes from Retry-After.
   | { status: "gear_profile_unavailable"; retryAfterSeconds: number };
 
+// The route sends a known aperture as "f/<number>" (formatAperture in
+// src/calculator/format.ts, e.g. "f/5.6", "f/2") and an unknown one as the
+// label "widest your lens allows" (orchestrate.ts WIDEST_APERTURE_LABEL).
+// Anything that is not a finite, positive f-number in that format becomes
+// null, which the UI renders as the widest-aperture copy. Stored history rows
+// hold the label permanently, so this runs on them too (SessionView).
+const APERTURE_WIRE_RE = /^f\/(\d+(?:\.\d+)?)$/;
+
+export function normaliseAperture(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const match = APERTURE_WIRE_RE.exec(value);
+  if (!match) return null;
+  const fNumber = Number(match[1]);
+  return Number.isFinite(fNumber) && fNumber > 0 ? value : null;
+}
+
 export const DEFAULT_RETRY_AFTER_SECONDS = 10;
 // A misconfigured header shouldn't lock the retry button for an hour.
 export const MAX_RETRY_AFTER_SECONDS = 300;
@@ -207,5 +223,9 @@ export async function requestSettings(
     return { status: "error", message: "Unexpected response." };
   }
 
-  return data as ClientSettingsResponse;
+  const response = data as ClientSettingsResponse;
+  if (response.status === "ok") {
+    return { ...response, aperture: normaliseAperture(response.aperture) };
+  }
+  return response;
 }
