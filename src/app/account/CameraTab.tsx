@@ -3,6 +3,15 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import AutocompleteField from "@/app/onboarding/camera/AutocompleteField";
 import { BODY_SUGGESTIONS, LENS_SUGGESTIONS } from "@/app/onboarding/camera/suggestions";
+import ShootingStyleForm, {
+  type ShootingStyleFormHandle,
+  type StyleLoad,
+  type StyleSubmitResult,
+} from "@/app/onboarding/camera/ShootingStyleForm";
+import { withStyleFields } from "@/app/onboarding/camera/styleOptions";
+import type { StructuredProfileRead } from "@/app/api/camera-profile/structured";
+import type { StoredShootingStyle } from "@/api/types";
+import type { ShootingStyle } from "@/lib/contract/types";
 import TextField from "@/components/shared/TextField";
 import { useToastContext } from "@/components/app/useToast";
 import type { TabActions } from "./AccountSettings";
@@ -31,6 +40,34 @@ function normalize(raw: {
   };
 }
 
+type CameraProfileResponse = {
+  profile: {
+    body: string | null;
+    lenses: string[] | null;
+    flash: string | null;
+    notes: string | null;
+  } | null;
+  structured: StructuredProfileRead | null;
+  style: StoredShootingStyle | null;
+  styleResolved: ShootingStyle | null;
+};
+
+// A user with no profile row: 015's column defaults, no lenses.
+const NO_ROW_STRUCTURED: StructuredProfileRead = {
+  cropFactor: null,
+  ibisStops: null,
+  isoBase: 100,
+  isoMode: "auto",
+  isoValue: null,
+  isoMax: null,
+  lenses: [],
+};
+
+// styleResolved is null only when the structured half of the GET failed.
+function styleLoadFrom(data: CameraProfileResponse): StyleLoad {
+  return data.styleResolved ? { status: "ready", resolved: data.styleResolved } : { status: "failed" };
+}
+
 interface CameraTabProps {
   onDirtyChange: (dirty: boolean) => void;
   registerActions: (actions: TabActions | null) => void;
@@ -46,28 +83,47 @@ export default function CameraTab({ onDirtyChange, registerActions }: CameraTabP
   const [flash, setFlash] = useState<FlashValue>("");
   const [notes, setNotes] = useState("");
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [styleLoad, setStyleLoad] = useState<StyleLoad>({ status: "loading" });
+  const [isoBase, setIsoBase] = useState(NO_ROW_STRUCTURED.isoBase);
+  const [legacyDirty, setLegacyDirty] = useState(false);
+  const [styleDirty, setStyleDirty] = useState(false);
+  // Bumped when savedRef changes, so the dirty check reruns even when the
+  // field values themselves did not change.
+  const [savedVersion, setSavedVersion] = useState(0);
 
   const savedRef = useRef<ProfileSnapshot | null>(null);
+  const styleRef = useRef<ShootingStyleFormHandle | null>(null);
   const saveRef = useRef<() => Promise<void>>(async () => {});
   const discardRef = useRef<() => void>(() => {});
 
   // ─── Load ────────────────────────────────────────────────────────────────
+
+  // Style only: retrying it must not overwrite unsaved edits to the gear above.
+  const loadStyle = useCallback(async () => {
+    setStyleLoad({ status: "loading" });
+    try {
+      const res = await fetch("/api/camera-profile");
+      if (!res.ok) throw new Error("load failed");
+      const data = await res.json() as CameraProfileResponse;
+      setIsoBase(data.structured?.isoBase ?? NO_ROW_STRUCTURED.isoBase);
+      setStyleLoad(styleLoadFrom(data));
+    } catch {
+      setStyleLoad({ status: "failed" });
+    }
+  }, []);
 
   const load = useCallback(async () => {
     setLoadState("loading");
     try {
       const res = await fetch("/api/camera-profile");
       if (!res.ok) { setLoadState("error"); return; }
-      const { profile } = await res.json() as {
-        profile: {
-          body: string | null;
-          lenses: string[] | null;
-          flash: string | null;
-          notes: string | null;
-        } | null;
-      };
+      const data = await res.json() as CameraProfileResponse;
+      const { profile } = data;
+      setIsoBase(data.structured?.isoBase ?? NO_ROW_STRUCTURED.isoBase);
+      setStyleLoad(styleLoadFrom(data));
       const snap = normalize(profile);
       savedRef.current = snap;
+      setSavedVersion((v) => v + 1);
       setBody(snap.body);
       setLenses(snap.lenses);
       setFlash(snap.flash);
@@ -93,14 +149,59 @@ export default function CameraTab({ onDirtyChange, registerActions }: CameraTabP
       notes !== s.notes ||
       lensQuery.trim() !== "" ||
       JSON.stringify(lenses) !== JSON.stringify(s.lenses);
-    onDirtyChange(dirty);
-  }, [body, lenses, lensQuery, flash, notes, onDirtyChange]);
+    setLegacyDirty(dirty);
+  }, [body, lenses, lensQuery, flash, notes, savedVersion]);
+
+  // The style section's unsaved choices count too, so DirtyGuard covers them.
+  useEffect(() => {
+    onDirtyChange(legacyDirty || styleDirty);
+  }, [legacyDirty, styleDirty, onDirtyChange]);
+
+  // ─── Style save ───────────────────────────────────────────────────────────
+  // The style rides on the structured PUT, which rewrites body and lenses too.
+  // So it re-reads them first and sends them back unchanged: a gear save made
+  // earlier in this visit is never reverted by a stale copy from the load.
+
+  async function saveStyle(style: StoredShootingStyle): Promise<StyleSubmitResult> {
+    try {
+      const current = await fetch("/api/camera-profile");
+      if (!current.ok) throw new Error("read failed");
+      const data = await current.json() as CameraProfileResponse;
+      if (!data.styleResolved) {
+        return { ok: false, message: "Couldn\u2019t read your saved gear to save against. Try again?" };
+      }
+      const res = await fetch("/api/camera-profile", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          body: data.profile?.body ?? null,
+          structured: withStyleFields(data.structured ?? NO_ROW_STRUCTURED, style),
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({})) as Record<string, unknown>;
+        return { ok: false, message: typeof err.message === "string" ? err.message : undefined };
+      }
+      showToast("Shooting style saved");
+      return { ok: true };
+    } catch {
+      return { ok: false, message: "Couldn't reach the server. Check your connection and try again." };
+    }
+  }
 
   // ─── Save / Discard ───────────────────────────────────────────────────────
   // Updated each render via ref so AccountSettings always calls the latest
   // closure through the stable wrappers registered once on mount.
 
   saveRef.current = async () => {
+    if (legacyDirty) await saveLegacy();
+    if (styleDirty && styleRef.current) {
+      const ok = await styleRef.current.submit();
+      if (!ok) throw new Error("style save failed");
+    }
+  };
+
+  async function saveLegacy() {
     setSaveError(null);
 
     // Compute finalLenses locally — no setState before the await.
@@ -149,9 +250,9 @@ export default function CameraTab({ onDirtyChange, registerActions }: CameraTabP
     setFlash(snap.flash);
     setNotes(snap.notes);
     setLensQuery("");
-    onDirtyChange(false);
+    setSavedVersion((v) => v + 1);
     showToast("Camera profile saved");
-  };
+  }
 
   discardRef.current = () => {
     if (!savedRef.current) return;
@@ -162,7 +263,8 @@ export default function CameraTab({ onDirtyChange, registerActions }: CameraTabP
     setFlash(s.flash);
     setNotes(s.notes);
     setSaveError(null);
-    onDirtyChange(false);
+    setSavedVersion((v) => v + 1);
+    styleRef.current?.reset();
   };
 
   // Register stable wrappers once on mount; cleanup on unmount.
@@ -323,6 +425,25 @@ export default function CameraTab({ onDirtyChange, registerActions }: CameraTabP
       {saveError && (
         <p role="alert" className="text-sm text-danger">{saveError}</p>
       )}
+
+      {/* Shooting style — saves on its own button, and with the save bar. */}
+      <section aria-labelledby="shooting-style-heading" className="flex flex-col gap-4 border-t border-border pt-6">
+        <div className="flex flex-col gap-1">
+          <h2 id="shooting-style-heading" className="font-display text-base text-text">Shooting style</h2>
+          <p className="text-sm text-text-dim">
+            Where recommendations start. Every answer still fits the light in front of you.
+          </p>
+        </div>
+        <ShootingStyleForm
+          mode="settings"
+          isoBase={isoBase}
+          load={styleLoad}
+          onRetryLoad={() => void loadStyle()}
+          onSubmit={saveStyle}
+          onDirtyChange={setStyleDirty}
+          controlRef={styleRef}
+        />
+      </section>
     </div>
   );
 }

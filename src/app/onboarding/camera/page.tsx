@@ -1,9 +1,9 @@
 "use client";
 
-// Per screen-spec-v1.md §3 (Phase 9.3). Captures body, ISO behaviour and
-// structured lenses — flash/notes are settings-only fields, not part of
-// onboarding. Nothing is saved until the confirm step.
-import { useState, type ReactNode } from "react";
+// Per screen-spec-v1.md §3 (Phase 9.3). Captures body, ISO behaviour,
+// structured lenses and shooting style — flash/notes are settings-only fields,
+// not part of onboarding. Nothing is saved until the confirm step.
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import Button from "@/components/shared/Button";
@@ -11,6 +11,10 @@ import { MAX_LENSES } from "@/app/api/camera-profile/structured";
 import AutocompleteField from "./AutocompleteField";
 import LensCard from "./LensCard";
 import Segmented from "./Segmented";
+import ShootingStyleForm, { type StyleLoad } from "./ShootingStyleForm";
+import { formatStyleSummary, hasSavedStyle, withStyleFields } from "./styleOptions";
+import type { ShootingStyle } from "@/lib/contract/types";
+import type { StoredShootingStyle } from "@/api/types";
 import { BODY_SUGGESTIONS, LENS_SUGGESTIONS } from "./suggestions";
 import { draftFromLabel, moveItem, type LensDraft } from "./lensDraft";
 import {
@@ -27,9 +31,10 @@ import {
   type TriState,
 } from "./profileDraft";
 
-type Step = 1 | 2 | 3;
+type Step = 1 | 2 | 3 | 4;
 
-const STEP_LABELS = ["Camera", "Lenses", "Confirm"];
+const STEP_LABELS = ["Camera", "Lenses", "Style", "Confirm"];
+const STEP_COUNT = STEP_LABELS.length;
 
 const ISO_OPTIONS = [
   { value: "auto", label: "Auto" },
@@ -74,7 +79,7 @@ function ProgressDots({ step }: { step: Step }) {
     <div
       className="flex items-center justify-center gap-2"
       role="img"
-      aria-label={`Step ${step} of 3: ${STEP_LABELS[step - 1]}`}
+      aria-label={`Step ${step} of ${STEP_COUNT}: ${STEP_LABELS[step - 1]}`}
     >
       {STEP_LABELS.map((label, i) => {
         const n = (i + 1) as Step;
@@ -87,7 +92,7 @@ function ProgressDots({ step }: { step: Step }) {
                 reached ? "bg-accent" : "bg-border-strong"
               }`}
             />
-            {n < 3 && <span aria-hidden="true" className="h-px w-5 bg-border" />}
+            {n < STEP_COUNT && <span aria-hidden="true" className="h-px w-5 bg-border" />}
           </div>
         );
       })}
@@ -100,8 +105,9 @@ interface StepFrameProps {
   helper?: string;
   onBack?: () => void;
   children: ReactNode;
-  primaryLabel: string;
-  onPrimary: () => void;
+  // Absent when the step renders its own actions (the style step).
+  primaryLabel?: string;
+  onPrimary?: () => void;
   primaryPending?: boolean;
   primaryPendingLabel?: string;
 }
@@ -136,18 +142,20 @@ function StepFrame({
         <div className="mt-2 flex flex-1 flex-col sm:flex-none">{children}</div>
       </div>
 
-      <div className="mt-auto flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-end">
-        <Button
-          size="lg"
-          fullWidth
-          className="sm:w-auto"
-          onClick={onPrimary}
-          pending={primaryPending}
-          pendingLabel={primaryPendingLabel}
-        >
-          {primaryLabel}
-        </Button>
-      </div>
+      {primaryLabel && onPrimary && (
+        <div className="mt-auto flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-end">
+          <Button
+            size="lg"
+            fullWidth
+            className="sm:w-auto"
+            onClick={onPrimary}
+            pending={primaryPending}
+            pendingLabel={primaryPendingLabel}
+          >
+            {primaryLabel}
+          </Button>
+        </div>
+      )}
 
       <SkipLink className="text-center sm:hidden" />
     </div>
@@ -203,6 +211,24 @@ function NumberField({ id, value, onChange, placeholder, inputMode, error, suffi
   );
 }
 
+type LoadedStyle = { load: StyleLoad; savedExists: boolean };
+
+async function readStyle(): Promise<LoadedStyle> {
+  try {
+    const res = await fetch("/api/camera-profile");
+    if (!res.ok) throw new Error("load failed");
+    const data = (await res.json()) as {
+      style: StoredShootingStyle | null;
+      styleResolved: ShootingStyle | null;
+    };
+    // Both null: the structured half of the read failed.
+    if (!data.styleResolved) throw new Error("style unavailable");
+    return { load: { status: "ready", resolved: data.styleResolved }, savedExists: hasSavedStyle(data.style) };
+  } catch {
+    return { load: { status: "failed" }, savedExists: false };
+  }
+}
+
 let lensKeyCounter = 0;
 function nextLensKey(): string {
   lensKeyCounter += 1;
@@ -219,7 +245,33 @@ export default function CameraOnboardingPage() {
   const [lensQuery, setLensQuery] = useState("");
   const [payload, setPayload] = useState<ProfilePayload | null>(null);
   const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [styleLoad, setStyleLoad] = useState<StyleLoad>({ status: "loading" });
+  const [savedStyleExists, setSavedStyleExists] = useState(false);
+  // null: the style step was skipped, and the save sends no style field.
+  const [styleChoice, setStyleChoice] = useState<StoredShootingStyle | null>(null);
+
+  // A returning user starts the style step from what they saved before.
+  // State is applied in the promise callback, never synchronously in the effect.
+  const applyStyle = useCallback((loaded: LoadedStyle) => {
+    setSavedStyleExists(loaded.savedExists);
+    setStyleLoad(loaded.load);
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    void readStyle().then((loaded) => {
+      if (live) applyStyle(loaded);
+    });
+    return () => {
+      live = false;
+    };
+  }, [applyStyle]);
+
+  function retryStyle() {
+    setStyleLoad({ status: "loading" });
+    void readStyle().then(applyStyle);
+  }
 
   function updateBody(next: BodyDraft) {
     setBodyDraft(next);
@@ -270,26 +322,50 @@ export default function CameraOnboardingPage() {
       return;
     }
     setPayload(result.payload);
-    setSaveError(false);
+    setSaveError(null);
     setStep(3);
+  }
+
+  function handleStyleContinue(style: StoredShootingStyle) {
+    setStyleChoice(style);
+    setSaveError(null);
+    setStep(4);
+    return { ok: true } as const;
+  }
+
+  function handleStyleSkip() {
+    setStyleChoice(null);
+    setSaveError(null);
+    setStep(4);
   }
 
   async function handleSave() {
     if (!payload) return;
     setSaving(true);
-    setSaveError(false);
+    setSaveError(null);
+    // The route reads the style fields flat on `structured`; skipped sends none.
+    const body = styleChoice
+      ? { ...payload, structured: withStyleFields(payload.structured, styleChoice) }
+      : payload;
     try {
       const res = await fetch("/api/camera-profile", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(body),
       });
-      if (!res.ok) throw new Error("save failed");
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        throw new Error(res.status === 400 && typeof err.message === "string" ? err.message : "");
+      }
       router.push("/app");
-    } catch {
+    } catch (err) {
       // Everything entered stays in state; the user can retry or go back.
       setSaving(false);
-      setSaveError(true);
+      setSaveError(
+        err instanceof Error && err.message
+          ? err.message
+          : "Couldn\u2019t save your profile. Everything you entered is still here \u2014 try again.",
+      );
     }
   }
 
@@ -459,9 +535,26 @@ export default function CameraOnboardingPage() {
 
         {step === 3 && payload && (
           <StepFrame
+            heading="How do you like to shoot?"
+            helper="Four quick choices that steer every recommendation. Not sure? The recommended ones suit most people."
+            onBack={() => setStep(2)}
+          >
+            <ShootingStyleForm
+              mode="onboarding"
+              isoBase={payload.structured.isoBase}
+              load={styleLoad}
+              onRetryLoad={retryStyle}
+              onSubmit={handleStyleContinue}
+              onSkip={handleStyleSkip}
+            />
+          </StepFrame>
+        )}
+
+        {step === 4 && payload && (
+          <StepFrame
             heading="Does this look right?"
             helper="Nothing is saved until you confirm."
-            onBack={() => setStep(2)}
+            onBack={() => setStep(3)}
             primaryLabel={saveError ? "Try again" : "Save and start shooting"}
             onPrimary={handleSave}
             primaryPending={saving}
@@ -498,6 +591,14 @@ export default function CameraOnboardingPage() {
                 </dd>
                 <dt className="text-text-muted">ISO</dt>
                 <dd className="text-text">{formatIsoSummary(payload.structured)}</dd>
+                <dt className="text-text-muted">Style</dt>
+                <dd className="break-words text-text">
+                  {styleChoice ? (
+                    formatStyleSummary(styleChoice, payload.structured.isoBase)
+                  ) : (
+                    <span className="text-text-dim">{savedStyleExists ? "Unchanged" : "Recommended"}</span>
+                  )}
+                </dd>
               </dl>
 
               <div className="border-t border-border pt-4">
@@ -521,9 +622,7 @@ export default function CameraOnboardingPage() {
 
             {saveError && (
               <div role="alert" className="mt-4 rounded-[14px] border border-danger/40 bg-danger/10 p-4">
-                <p className="text-sm text-danger">
-                  Couldn&rsquo;t save your profile. Everything you entered is still here — try again.
-                </p>
+                <p className="text-sm text-danger">{saveError}</p>
               </div>
             )}
           </StepFrame>
