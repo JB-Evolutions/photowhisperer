@@ -279,15 +279,19 @@ describe("subject-brightness conditions anchor on the subject, not the ambient d
     expect(LIGHT_CONDITION_EV.moon_subject - LIGHT_CONDITION_EV.night_moonlit).toBe(17);
   });
 
-  it("shooting the moon on a long lens is a daylight-class exposure, not a multi-second one", () => {
+  it("a bright EV 15 scene on a long lens with no preset rounds to a fast daylight-class exposure", () => {
+    // A rounding case, not the production moon solve. EV 15 is borrowed from
+    // moon_subject only as a bright-scene value. A real moon subject always
+    // solves with the "moon" preset (f/11; see presetFor in orchestrate.ts),
+    // a path this test does not take: LIVE carries no preset.
     const exact = solveExposure({ sceneEv: LIGHT_CONDITION_EV.moon_subject, intent: "natural", motion: "static", support: "handheld", focalMm: 400, body: FULL_FRAME, lens: TELE }, LIVE);
     const r = roundToCameraSteps(exact, effectiveIsoCeiling(FULL_FRAME));
 
     expect(r.iso).toBe(100);
     expect(r.aperture).toBe(5.6);
-    // 1/1250: far faster than the 1/125 of the looney-11 rule of thumb, because
-    // the f/4 anchor is out of reach at 400mm and the solve starts from f/5.6.
-    // Same light.
+    // 1/1250. With no preset the f/4 default anchor is out of reach at 400mm,
+    // so the solve starts from the lens's widest f/5.6 and the shutter takes
+    // up the rest of the light.
     expect(r.shutterS).toBeLessThanOrEqual(1 / 125);
     expect(exact.shortfallStops).toBe(0);
   });
