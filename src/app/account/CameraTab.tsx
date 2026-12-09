@@ -8,7 +8,7 @@ import ShootingStyleForm, {
   type StyleLoad,
   type StyleSubmitResult,
 } from "@/app/onboarding/camera/ShootingStyleForm";
-import { withStyleFields } from "@/app/onboarding/camera/styleOptions";
+import { STYLE_CONFLICT_MESSAGE, withStyleFields } from "@/app/onboarding/camera/styleOptions";
 import type { StructuredProfileRead } from "@/app/api/camera-profile/structured";
 import type { StoredShootingStyle } from "@/api/types";
 import type { ShootingStyle } from "@/lib/contract/types";
@@ -168,7 +168,7 @@ export default function CameraTab({ onDirtyChange, registerActions }: CameraTabP
       if (!current.ok) throw new Error("read failed");
       const data = await current.json() as CameraProfileResponse;
       if (!data.styleResolved) {
-        return { ok: false, message: "Couldn\u2019t read your saved gear to save against. Try again?" };
+        return { ok: false, message: "Your shooting style wasn\u2019t saved \u2014 your saved gear couldn\u2019t be read first. Try again." };
       }
       const res = await fetch("/api/camera-profile", {
         method: "PUT",
@@ -180,12 +180,19 @@ export default function CameraTab({ onDirtyChange, registerActions }: CameraTabP
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({})) as Record<string, unknown>;
-        return { ok: false, message: typeof err.message === "string" ? err.message : undefined };
+        if (res.status === 400 && typeof err.message === "string") {
+          console.error("Shooting style save rejected:", err.message);
+          return { ok: false, message: STYLE_CONFLICT_MESSAGE };
+        }
+        // Undefined: the form's own "Your shooting style wasn't saved" line.
+        return { ok: false };
       }
-      showToast("Shooting style saved");
       return { ok: true };
     } catch {
-      return { ok: false, message: "Couldn't reach the server. Check your connection and try again." };
+      return {
+        ok: false,
+        message: "Your shooting style wasn\u2019t saved \u2014 couldn\u2019t reach the server. Check your connection and try again.",
+      };
     }
   }
 
@@ -193,15 +200,25 @@ export default function CameraTab({ onDirtyChange, registerActions }: CameraTabP
   // Updated each render via ref so AccountSettings always calls the latest
   // closure through the stable wrappers registered once on mount.
 
+  // One save bar, two saves. Each runs whatever the other does, so a failure
+  // in one never holds back the other: the part that saved stops being dirty,
+  // the part that failed keeps its changes and says so beside its fields.
   saveRef.current = async () => {
-    if (legacyDirty) await saveLegacy();
-    if (styleDirty && styleRef.current) {
-      const ok = await styleRef.current.submit();
-      if (!ok) throw new Error("style save failed");
+    const gear = legacyDirty ? await saveLegacy() : null;
+    const style = styleDirty && styleRef.current ? await styleRef.current.submit() : null;
+
+    if (gear !== false && style !== false) {
+      showToast(gear && style ? "Camera and shooting style saved" : style ? "Shooting style saved" : "Camera profile saved");
+      return;
     }
+    if (gear === true) showToast("Camera saved \u2014 shooting style wasn\u2019t");
+    if (style === true) showToast("Shooting style saved \u2014 camera wasn\u2019t");
+    throw new Error("save failed");
   };
 
-  async function saveLegacy() {
+  // Resolves false (with saveError set) instead of throwing, so the style save
+  // still runs after it.
+  async function saveLegacy(): Promise<boolean> {
     setSaveError(null);
 
     // Compute finalLenses locally — no setState before the await.
@@ -225,15 +242,15 @@ export default function CameraTab({ onDirtyChange, registerActions }: CameraTabP
         }),
       });
     } catch {
-      setSaveError("Couldn't reach the server. Check your connection and try again.");
-      throw new Error("network failure");
+      setSaveError("Your camera and lenses weren\u2019t saved \u2014 couldn\u2019t reach the server. Check your connection and try again.");
+      return false;
     }
 
     if (!res.ok) {
       const err = await res.json().catch(() => ({})) as Record<string, unknown>;
-      const msg = typeof err.message === "string" ? err.message : "Couldn't save. Try again?";
-      setSaveError(msg);
-      throw new Error(msg);
+      const msg = typeof err.message === "string" ? err.message : "Try again?";
+      setSaveError(`Your camera and lenses weren\u2019t saved. ${msg}`);
+      return false;
     }
 
     const updated = await res.json() as {
@@ -251,7 +268,7 @@ export default function CameraTab({ onDirtyChange, registerActions }: CameraTabP
     setNotes(snap.notes);
     setLensQuery("");
     setSavedVersion((v) => v + 1);
-    showToast("Camera profile saved");
+    return true;
   }
 
   discardRef.current = () => {
@@ -426,7 +443,7 @@ export default function CameraTab({ onDirtyChange, registerActions }: CameraTabP
         <p role="alert" className="text-sm text-danger">{saveError}</p>
       )}
 
-      {/* Shooting style — saves on its own button, and with the save bar. */}
+      {/* Shooting style — saved by the tab's save bar with the fields above. */}
       <section aria-labelledby="shooting-style-heading" className="flex flex-col gap-4 border-t border-border pt-6">
         <div className="flex flex-col gap-1">
           <h2 id="shooting-style-heading" className="font-display text-base text-text">Shooting style</h2>

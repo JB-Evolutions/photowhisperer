@@ -178,6 +178,18 @@ export function hasSavedStyle(style: StoredShootingStyle | null | undefined): bo
   return !!style && Object.values(style).some((v) => v !== null);
 }
 
+// What a rejected style save shows. The server's validation text names
+// payload fields (isoSoftMax, isoPreferred…), so it goes to the console only.
+export const STYLE_CONFLICT_MESSAGE =
+  "Those choices don\u2019t work together. Check that your starting ISO isn\u2019t higher than your ISO limit.";
+
+const STYLE_MESSAGE_PATTERN = /aperture|isoPreferred|isoSoftMax|handheldFloorMinS/i;
+
+// True when a 400 from the profile PUT is about the style fields.
+export function isStyleValidationMessage(message: string): boolean {
+  return STYLE_MESSAGE_PATTERN.test(message);
+}
+
 // Structured PUT body fields. The route reads the six style fields flat on
 // `structured`, not nested under a `style` key.
 export function withStyleFields<T extends object>(structured: T, style: StoredShootingStyle): T & StoredShootingStyle {

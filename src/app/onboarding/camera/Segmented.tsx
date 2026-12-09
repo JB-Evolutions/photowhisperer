@@ -11,6 +11,8 @@ export type SegmentOption<T extends string> = {
   disabled?: boolean;
   // Numbers (ISO, shutter, aperture) read in the mono face.
   mono?: boolean;
+  // A word before the value, in the body face: "Base 200".
+  prefix?: string;
 };
 
 interface SegmentedProps<T extends string> {
@@ -92,6 +94,7 @@ export default function Segmented<T extends string>({
               disabled ? `cursor-not-allowed ${selected ? "opacity-70" : "opacity-40 hover:text-text-muted"}` : "",
             ].join(" ")}
           >
+            {option.prefix && <span className="font-body">{option.prefix} </span>}
             {option.label}
           </button>
         );

@@ -12,7 +12,13 @@ import AutocompleteField from "./AutocompleteField";
 import LensCard from "./LensCard";
 import Segmented from "./Segmented";
 import ShootingStyleForm, { type StyleLoad } from "./ShootingStyleForm";
-import { formatStyleSummary, hasSavedStyle, withStyleFields } from "./styleOptions";
+import {
+  STYLE_CONFLICT_MESSAGE,
+  formatStyleSummary,
+  hasSavedStyle,
+  isStyleValidationMessage,
+  withStyleFields,
+} from "./styleOptions";
 import type { ShootingStyle } from "@/lib/contract/types";
 import type { StoredShootingStyle } from "@/api/types";
 import { BODY_SUGGESTIONS, LENS_SUGGESTIONS } from "./suggestions";
@@ -355,7 +361,10 @@ export default function CameraOnboardingPage() {
       });
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-        throw new Error(res.status === 400 && typeof err.message === "string" ? err.message : "");
+        const message = typeof err.message === "string" ? err.message : "";
+        if (message) console.error("Camera profile save rejected:", message);
+        // Server text names payload fields, so only the style case gets words.
+        throw new Error(res.status === 400 && isStyleValidationMessage(message) ? STYLE_CONFLICT_MESSAGE : "");
       }
       router.push("/app");
     } catch (err) {

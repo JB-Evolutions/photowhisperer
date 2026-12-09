@@ -40,16 +40,16 @@ function checkedIn(groupName: string): string | null {
 
 describe("ShootingStyleForm", () => {
   it("nothing saved → the four defaults are selected", () => {
-    render(<ShootingStyleForm mode="onboarding" isoBase={100} load={ready()} onSubmit={vi.fn()} online />);
+    render(<ShootingStyleForm mode="onboarding" isoBase={100} load={ready()} onSubmit={vi.fn()} />);
     expect(checkedIn("Your usual look")).toBe("General");
-    expect(checkedIn("Starting ISO")).toBe("100");
+    expect(checkedIn("Starting ISO")).toBe("Base 100");
     expect(checkedIn("Raise ISO freely up to")).toBe("800");
     expect(checkedIn("Slowest handheld shutter")).toBe("1/80");
   });
 
   it("choosing Landscape sends 8, 5.6 and 11 together", async () => {
     const onSubmit = vi.fn().mockResolvedValue({ ok: true });
-    render(<ShootingStyleForm mode="onboarding" isoBase={100} load={ready()} onSubmit={onSubmit} online />);
+    render(<ShootingStyleForm mode="onboarding" isoBase={100} load={ready()} onSubmit={onSubmit} />);
     fireEvent.click(radio("Your usual look", "Landscape"));
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
@@ -67,7 +67,7 @@ describe("ShootingStyleForm", () => {
     const onSubmit = vi.fn();
     const onSkip = vi.fn();
     render(
-      <ShootingStyleForm mode="onboarding" isoBase={100} load={ready()} onSubmit={onSubmit} onSkip={onSkip} online />,
+      <ShootingStyleForm mode="onboarding" isoBase={100} load={ready()} onSubmit={onSubmit} onSkip={onSkip} />,
     );
     fireEvent.click(radio("Your usual look", "Portrait"));
     fireEvent.click(screen.getByRole("button", { name: "Skip this step" }));
@@ -83,7 +83,6 @@ describe("ShootingStyleForm", () => {
         isoBase={100}
         load={ready({ ...DEFAULTS, isoSoftMax: 200 })}
         onSubmit={vi.fn()}
-        online
       />,
     );
     expect(isDisabled(radio("Raise ISO freely up to", "200"))).toBe(false);
@@ -102,12 +101,11 @@ describe("ShootingStyleForm", () => {
         isoBase={200}
         load={ready({ ...DEFAULTS, isoPreferred: 200 })}
         onSubmit={vi.fn()}
-        online
       />,
     );
     const labels = within(group("Starting ISO")).getAllByRole("radio").map((r) => r.textContent);
-    expect(labels).toEqual(["200", "400"]);
-    expect(checkedIn("Starting ISO")).toBe("200");
+    expect(labels).toEqual(["Base 200", "400"]);
+    expect(checkedIn("Starting ISO")).toBe("Base 200");
     expect(within(group("Raise ISO freely up to")).getAllByRole("radio").every((r) => !r.hasAttribute("disabled"))).toBe(
       true,
     );
@@ -123,7 +121,7 @@ describe("ShootingStyleForm", () => {
       isoSoftMax: 1000,
       handheldFloorMinS: 1 / 100,
     };
-    render(<ShootingStyleForm mode="onboarding" isoBase={100} load={ready(offList)} onSubmit={onSubmit} online />);
+    render(<ShootingStyleForm mode="onboarding" isoBase={100} load={ready(offList)} onSubmit={onSubmit} />);
     expect(checkedIn("Your usual look")).toBe("f/3.2");
     expect(checkedIn("Raise ISO freely up to")).toBe("1000");
     expect(checkedIn("Slowest handheld shutter")).toBe("1/100");
@@ -138,15 +136,12 @@ describe("ShootingStyleForm", () => {
     });
   });
 
-  it("save failure keeps selections and shows the server message with Try again", async () => {
-    const onSubmit = vi.fn().mockResolvedValue({ ok: false, message: "isoSoftMax must be at least isoPreferred." });
-    render(<ShootingStyleForm mode="settings" isoBase={100} load={ready()} onSubmit={onSubmit} online />);
-    const save = screen.getByRole("button", { name: "Save" });
-    expect(isDisabled(save)).toBe(true);
+  it("save failure keeps selections and shows the message with Try again", async () => {
+    const onSubmit = vi.fn().mockResolvedValue({ ok: false, message: "Those choices don\u2019t work together." });
+    render(<ShootingStyleForm mode="onboarding" isoBase={100} load={ready()} onSubmit={onSubmit} />);
     fireEvent.click(radio("Slowest handheld shutter", "1/250"));
-    expect(isDisabled(save)).toBe(false);
-    fireEvent.click(save);
-    expect((await screen.findByRole("alert")).textContent).toContain("isoSoftMax must be at least isoPreferred.");
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Those choices don\u2019t work together.");
     expect(isDisabled(screen.getByRole("button", { name: "Try again" }))).toBe(false);
     expect(checkedIn("Slowest handheld shutter")).toBe("1/250");
   });
@@ -161,7 +156,6 @@ describe("ShootingStyleForm", () => {
         load={{ status: "failed" }}
         onRetryLoad={onRetry}
         onSubmit={onSubmit}
-        online
       />,
     );
     expect(screen.getByText(/couldn.t load your style/i)).toBeTruthy();
@@ -174,45 +168,39 @@ describe("ShootingStyleForm", () => {
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
-  it("settings after a load failure won't save defaults over an unread style", () => {
-    render(<ShootingStyleForm mode="settings" isoBase={100} load={{ status: "failed" }} onSubmit={vi.fn()} online />);
+  it("settings after a load failure locks the rows so defaults can't be saved over an unread style", () => {
+    const onDirtyChange = vi.fn();
+    render(
+      <ShootingStyleForm mode="settings" isoBase={100} load={{ status: "failed" }} onSubmit={vi.fn()} onDirtyChange={onDirtyChange} />,
+    );
+    expect(isDisabled(radio("Your usual look", "Portrait"))).toBe(true);
     fireEvent.click(radio("Your usual look", "Portrait"));
-    expect(isDisabled(screen.getByRole("button", { name: "Save" }))).toBe(true);
-    expect(screen.getByText(/saving is paused/i)).toBeTruthy();
+    expect(checkedIn("Your usual look")).toBe("General");
+    expect(onDirtyChange).not.toHaveBeenCalledWith(true);
+    expect(screen.getByText(/once your saved choices load/i)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   });
 
-  it("offline disables Save with a reason, and Skip still works", () => {
+  it("offline leaves onboarding Continue and Skip working", async () => {
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    const onSubmit = vi.fn().mockResolvedValue({ ok: true });
     const onSkip = vi.fn();
-    const { unmount } = render(
-      <ShootingStyleForm mode="settings" isoBase={100} load={ready()} onSubmit={vi.fn()} online={false} />,
-    );
-    fireEvent.click(radio("Your usual look", "Portrait"));
-    expect(isDisabled(screen.getByRole("button", { name: "Save" }))).toBe(true);
-    expect(screen.getByText(/you.re offline/i)).toBeTruthy();
-    unmount();
-
-    render(
-      <ShootingStyleForm
-        mode="onboarding"
-        isoBase={100}
-        load={ready()}
-        onSubmit={vi.fn()}
-        onSkip={onSkip}
-        online={false}
-      />,
-    );
+    render(<ShootingStyleForm mode="onboarding" isoBase={100} load={ready()} onSubmit={onSubmit} onSkip={onSkip} />);
     fireEvent.click(screen.getByRole("button", { name: "Skip this step" }));
     expect(onSkip).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    vi.restoreAllMocks();
   });
 
   it("loading shows four skeleton rows and no controls", () => {
-    render(<ShootingStyleForm mode="onboarding" isoBase={100} load={{ status: "loading" }} onSubmit={vi.fn()} online />);
+    render(<ShootingStyleForm mode="onboarding" isoBase={100} load={{ status: "loading" }} onSubmit={vi.fn()} />);
     expect(screen.queryAllByRole("radiogroup")).toHaveLength(0);
     expect(screen.getByLabelText("Loading your shooting style").children).toHaveLength(4);
   });
 
   it("arrow keys move the selection within a row", () => {
-    render(<ShootingStyleForm mode="onboarding" isoBase={100} load={ready()} onSubmit={vi.fn()} online />);
+    render(<ShootingStyleForm mode="onboarding" isoBase={100} load={ready()} onSubmit={vi.fn()} />);
     fireEvent.keyDown(group("Slowest handheld shutter"), { key: "ArrowRight" });
     expect(checkedIn("Slowest handheld shutter")).toBe("1/125");
     expect(document.activeElement).toBe(radio("Slowest handheld shutter", "1/125"));

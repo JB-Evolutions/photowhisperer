@@ -3,9 +3,8 @@
 // Shooting style: four rows of choices that set how the exposure solve leans.
 // Used as an onboarding step and in the account camera tab. The host owns
 // loading and saving; this owns the selection, its states and the actions.
-import { useEffect, useId, useImperativeHandle, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useEffect, useId, useImperativeHandle, useRef, useState, type RefObject } from "react";
 import Button from "@/components/shared/Button";
-import { isOnline } from "@/lib/image/composer";
 import type { ShootingStyle } from "@/lib/contract/types";
 import type { StoredShootingStyle } from "@/api/types";
 import Segmented, { type SegmentOption } from "./Segmented";
@@ -55,27 +54,12 @@ interface ShootingStyleFormProps {
   // Onboarding only: advance without sending any style field.
   onSkip?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
-  // Settings: lets the tab's save bar save and discard the style too.
+  // Settings: the tab's save bar is the only save, through this handle.
   controlRef?: RefObject<ShootingStyleFormHandle | null>;
-  // Tests pass this; the app reads navigator.onLine and its events.
-  online?: boolean;
 }
 
 const focusRing =
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-accent)]";
-
-function subscribeOnline(onChange: () => void) {
-  window.addEventListener("online", onChange);
-  window.addEventListener("offline", onChange);
-  return () => {
-    window.removeEventListener("online", onChange);
-    window.removeEventListener("offline", onChange);
-  };
-}
-
-function useOnline(): boolean {
-  return useSyncExternalStore(subscribeOnline, isOnline, () => true);
-}
 
 // ─── Copy ────────────────────────────────────────────────────────────────────
 
@@ -219,11 +203,8 @@ export default function ShootingStyleForm({
   onSkip,
   onDirtyChange,
   controlRef,
-  online: onlineProp,
 }: ShootingStyleFormProps) {
   const id = useId();
-  const liveOnline = useOnline();
-  const online = onlineProp ?? liveOnline;
 
   const resolved = load.status === "ready" ? load.resolved : null;
   const initial = selectionFromResolved(resolved, isoBase);
@@ -253,13 +234,14 @@ export default function ShootingStyleForm({
 
   const loading = load.status === "loading";
   const loadFailed = load.status === "failed";
-  const locked = saving || loading;
-  // Settings must not save defaults over a style it never read.
+  // Settings must not save defaults over a style it never read, so the rows
+  // stay locked until it loads: nothing unsaveable can become a change.
   const blockedByLoad = mode === "settings" && loadFailed;
-  // Onboarding's Continue only records the choice — the confirm step sends it —
-  // so being offline blocks the settings save alone.
-  const offlineBlocks = mode === "settings" && !online;
-  const canSubmit = !locked && !offlineBlocks && !blockedByLoad && (mode === "onboarding" || dirty);
+  const locked = saving || loading || blockedByLoad;
+  // Onboarding's Continue only records the choice — the confirm step sends
+  // it — so it needs no network. Settings has no button here: the tab's save
+  // bar saves the style, and disables itself when offline.
+  const canContinue = !saving && !loading;
 
   function update(next: Partial<StyleSelection>) {
     setSelection((prev) => ({ ...prev, ...next }));
@@ -267,7 +249,7 @@ export default function ShootingStyleForm({
   }
 
   async function submit(): Promise<boolean> {
-    if (saving || offlineBlocks || blockedByLoad) return false;
+    if (saving || blockedByLoad) return false;
     setSaving(true);
     setSaveError(null);
     let result: StyleSubmitResult;
@@ -278,7 +260,7 @@ export default function ShootingStyleForm({
     }
     setSaving(false);
     if (!result.ok) {
-      setSaveError(result.message ?? "Couldn’t save your style. Your choices are still here — try again.");
+      setSaveError(result.message ?? "Your shooting style wasn\u2019t saved. Your choices are still here \u2014 try again.");
       return false;
     }
     setBaseline(selection);
@@ -304,7 +286,8 @@ export default function ShootingStyleForm({
   }
 
   const startIsoOptions: SegmentOption<string>[] = [
-    { value: "base", label: formatIso(isoBase), mono: true },
+    // Base is the body's own ISO, so a listed step equal to it is not repeated.
+    { value: "base", prefix: "Base", label: formatIso(isoBase), mono: true },
     ...startIsoSteps(isoBase).map((iso) => ({ value: String(iso), label: formatIso(iso), mono: true })),
   ];
   if (offList.startIso !== null && !startIsoOptions.some((o) => o.value === String(offList.startIso))) {
@@ -337,7 +320,7 @@ export default function ShootingStyleForm({
     update({ startIso: value === "base" ? "base" : Number(value), softMax });
   }
 
-  const primaryLabel = saveError ? "Try again" : mode === "onboarding" ? "Continue" : "Save";
+  const primaryLabel = saveError ? "Try again" : "Continue";
 
   return (
     <div className="flex flex-1 flex-col gap-6" data-shot="shooting-style">
@@ -365,8 +348,7 @@ export default function ShootingStyleForm({
           <StyleRow
             id={`${id}-start-iso`}
             label="Starting ISO"
-            recommended={formatIso(isoBase)}
-            recommendedMono
+            recommended="Base"
             options={startIsoOptions}
             value={startIsoValue}
             onChange={chooseStartIso}
@@ -404,46 +386,37 @@ export default function ShootingStyleForm({
         </div>
       )}
 
-      <div
-        className={
-          mode === "onboarding"
-            ? "mt-auto flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-end"
-            : "flex flex-col gap-3 sm:flex-row sm:items-center"
-        }
-      >
-        <Button
-          size={mode === "onboarding" ? "lg" : "default"}
-          fullWidth={mode === "onboarding"}
-          className={mode === "onboarding" ? "sm:order-2 sm:w-auto" : "self-start"}
-          onClick={() => void submit()}
-          disabled={!canSubmit}
-          pending={saving}
-          pendingLabel="Saving…"
-        >
-          {primaryLabel}
-        </Button>
-        {mode === "onboarding" && onSkip && (
+      {mode === "onboarding" && (
+        <div className="mt-auto flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-end">
           <Button
-            variant="ghost"
             size="lg"
             fullWidth
-            className="sm:order-1 sm:w-auto"
-            onClick={onSkip}
-            disabled={saving}
+            className="sm:order-2 sm:w-auto"
+            onClick={() => void submit()}
+            disabled={!canContinue}
+            pending={saving}
+            pendingLabel="Saving…"
           >
-            Skip this step
+            {primaryLabel}
           </Button>
-        )}
-      </div>
-
-      {offlineBlocks && (
-        <p className="-mt-3 text-[13px] leading-5 text-text-muted">
-          You&rsquo;re offline &mdash; saving will work once you&rsquo;re back.
-        </p>
+          {onSkip && (
+            <Button
+              variant="ghost"
+              size="lg"
+              fullWidth
+              className="sm:order-1 sm:w-auto"
+              onClick={onSkip}
+              disabled={saving}
+            >
+              Skip this step
+            </Button>
+          )}
+        </div>
       )}
-      {online && blockedByLoad && (
+
+      {blockedByLoad && (
         <p className="-mt-3 text-[13px] leading-5 text-text-muted">
-          Saving is paused until your saved style loads.
+          Your style can be changed once your saved choices load.
         </p>
       )}
     </div>
