@@ -4,6 +4,7 @@ import { useState, useRef, useEffect } from "react";
 import Link from "next/link";
 import { ToastProvider } from "@/components/app/useToast";
 import Button from "@/components/shared/Button";
+import { useOnline } from "@/hooks/useOnline";
 import ProfileTab from "./ProfileTab";
 import CameraTab from "./CameraTab";
 import PreferencesTab from "./PreferencesTab";
@@ -36,14 +37,20 @@ function SaveBar({
   onDiscard: () => void;
   pending: boolean;
 }) {
+  // A save can't reach the server offline, so the bar says why and waits.
+  const online = useOnline();
   return (
-    <div className="sticky bottom-0 z-10 flex items-center justify-between gap-4 border-t border-border bg-bg px-6 py-4">
-      <p className="text-sm text-text-muted">You have unsaved changes</p>
-      <div className="flex items-center gap-3">
+    // Below sm the message sits above the buttons, so it stays one line
+    // instead of squeezing into a narrow column beside them.
+    <div className="sticky bottom-0 z-10 flex flex-col gap-3 border-t border-border bg-bg px-6 py-4 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+      <p className="text-sm text-text-muted">
+        {online ? "You have unsaved changes" : "You\u2019re offline \u2014 saving will work once you\u2019re back."}
+      </p>
+      <div className="flex items-center justify-end gap-3">
         <Button variant="outline" onClick={onDiscard} disabled={pending}>
           Discard
         </Button>
-        <Button variant="primary" onClick={onSave} pending={pending} pendingLabel="Saving…">
+        <Button variant="primary" onClick={onSave} pending={pending} pendingLabel="Saving…" disabled={!online}>
           Save changes
         </Button>
       </div>
@@ -154,6 +161,8 @@ export default function AccountSettings({ email, newEmail }: { email: string; ne
     try {
       await actionsRef.current.save();
       // Tab calls onDirtyChange(false) on successful save.
+    } catch {
+      // The tab shows what failed beside its fields; the bar stays up.
     } finally {
       setSavePending(false);
     }
