@@ -366,21 +366,6 @@ describe("solveExposure anchored path", () => {
     const u = solve({ light: "overcast", lens: UNKNOWN_LENS });
     expect(roundToCameraSteps(u, effectiveIsoCeiling(FULL_FRAME)).apertureUnverified).toBe(true);
   });
-
-  it("Wave 1 path carries neither field", () => {
-    const s = solveExposure({
-      sceneEv: 13,
-      intent: "natural",
-      focalMm: 50,
-      body: FULL_FRAME,
-      lens: FIFTY_PRIME,
-      motion: "static",
-      support: "handheld",
-    });
-    expect("anchorsHeld" in s).toBe(false);
-    expect("escalations" in s).toBe(false);
-    expect("apertureUnverified" in s).toBe(false);
-  });
 });
 
 describe("ISO ceiling comes from the body", () => {

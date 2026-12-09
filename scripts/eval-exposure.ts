@@ -101,20 +101,6 @@ export const MAX_ROUNDING_GAIN_STOPS = 0.4;
 
 const EPSILON = 1e-9;
 
-// The one place the ladder's own arithmetic is knowingly inexact. In the
-// too-bright branch (src/calculator/ladder.ts, "stopped down to ...") the
-// solver rounds the stopped-down aperture NARROWER to a tenth of an f-stop
-// for display honesty and returns shortfallStops: 0 without folding in the
-// light that rounding costs. The exact aperture it rounded from is therefore
-// in (a - 0.1, a], which bounds the undeclared loss exactly. This is derived
-// from the run, not a tolerance picked to make the sweep pass, and every run
-// that uses it is reported as a LADDER_UNDECLARED_APERTURE_ROUNDING finding
-// rather than quietly forgiven.
-function apertureTenthBoundStops(solverAperture: number): number {
-  const exactLowerBound = Math.max(solverAperture - 0.1, EPSILON);
-  return 2 * Math.log2(solverAperture / exactLowerBound);
-}
-
 
 // ─── Gear fixtures swept by --ladder ──────────────────────────────────────────
 
@@ -280,8 +266,7 @@ export function roundForFixture(
 // ─── Mode 1: the ladder sweep ─────────────────────────────────────────────────
 
 // The opts production solves with (src/api/orchestrate.ts solveAndFormat) for
-// a profile with no stored style and no preset, so the harness measures the
-// live anchored path rather than the Wave 1 ladder. Fixture bodies all have
+// a profile with no stored style and no preset. Fixture bodies all have
 // isoBase 100, which is where resolveShootingStyle would put isoPreferred.
 export const LIVE_SOLVE_OPTS: AnchoredOpts = { style: DEFAULT_SHOOTING_STYLE };
 
@@ -294,9 +279,6 @@ export type LadderRun = {
   targetEv: number;
   isoCeiling: number;
   ceilingBound: boolean;
-  // Which solve produced it: "live" is the anchored path production calls,
-  // "wave1" the old wide-open-first ladder (runLadder with opts null).
-  solve: "live" | "wave1";
   raw: ExposureSolution;
   rounded: ExposureSolution;
   deliveredEv: number;
@@ -306,14 +288,7 @@ export type LadderRun = {
   recAbsError: number;
 };
 
-// opts null runs the Wave 1 wide-open-first ladder, which production no
-// longer calls; kept so the LADDER_UNDECLARED_APERTURE_ROUNDING finding can
-// still be reproduced against the code that has the defect.
-export function runLadder(
-  entry: CorpusEntry,
-  fixture: GearFixture,
-  opts: AnchoredOpts | null = LIVE_SOLVE_OPTS
-): LadderRun {
+export function runLadder(entry: CorpusEntry, fixture: GearFixture): LadderRun {
   const sceneEv = entry.groundTruth.ev100;
   const raw = solveExposure(
     {
@@ -325,7 +300,7 @@ export function runLadder(
       motion: LADDER_MOTION,
       support: LADDER_SUPPORT,
     },
-    opts ?? undefined
+    LIVE_SOLVE_OPTS
   );
   const isoCeiling = effectiveIsoCeiling(fixture.body);
   const rounded = roundForFixture(raw, fixture);
@@ -341,65 +316,11 @@ export function runLadder(
     targetEv,
     isoCeiling,
     ceilingBound: raw.iso >= isoCeiling * (1 - EPSILON),
-    solve: opts === null ? "wave1" : "live",
     raw,
     rounded,
     deliveredEv,
     deliveredShortfallStops: deliveredEv - targetEv,
     recAbsError: recAbsError(deliveredEv, targetEv, rounded.shortfallStops),
-  };
-}
-
-// A run in which the ladder's stopped-down aperture was rounded narrower to a
-// tenth of an f-stop without that light being counted as shortfall. Reported,
-// never gated: it is bounded by apertureTenthBoundStops and is a fact about
-// src/calculator/ladder.ts, not something this harness may fix.
-export type LadderFinding = {
-  kind: "LADDER_UNDECLARED_APERTURE_ROUNDING";
-  entryId: string;
-  fixtureId: GearFixtureId;
-  solverAperture: number;
-  lensWidestAperture: number;
-  undeclaredStops: number;
-  boundStops: number;
-};
-
-// The undeclared light the solver's own aperture rounding can account for on
-// this run, and zero on every run that did not take that branch. Exposed so
-// the identity check and the finding cannot drift apart.
-//
-// WORKAROUND for a known defect in src/calculator/ladder.ts, tracked here as
-// LADDER_UNDECLARED_APERTURE_ROUNDING: narrowerTenth() rounds the stopped-down
-// aperture narrower and still returns shortfallStops: 0. When ladder.ts is
-// fixed to fold that light into shortfallStops, DELETE this function, the
-// `slack` term in checkLadderRun and the LadderFinding type in the same commit
-// — left in place they are a permanent blind spot of up to ~0.15 stops in the
-// one assertion mode 1 exists to make.
-//
-// The defect is in the Wave 1 ladder only, so the allowance is too: a live
-// (anchored) run gets none, and any gap it shows is a violation, not slack.
-function undeclaredApertureAllowance(run: LadderRun, fixture: GearFixture): number {
-  if (run.solve !== "wave1") return 0;
-  const lensLimit = apertureAtFocal(fixture.lens, fixture.focalMm);
-  if (run.raw.shortfallStops !== 0 || run.raw.aperture === null || lensLimit === null) return 0;
-  if (run.raw.aperture <= lensLimit * (1 + EPSILON)) return 0;
-  return apertureTenthBoundStops(run.raw.aperture);
-}
-
-export function ladderFinding(run: LadderRun, fixture: GearFixture): LadderFinding | null {
-  const bound = undeclaredApertureAllowance(run, fixture);
-  if (bound === 0) return null;
-  const undeclared = run.deliveredShortfallStops - run.rounded.shortfallStops;
-  if (undeclared <= IDENTITY_TOLERANCE_STOPS) return null;
-  const lensLimit = apertureAtFocal(fixture.lens, fixture.focalMm);
-  return {
-    kind: "LADDER_UNDECLARED_APERTURE_ROUNDING",
-    entryId: run.entryId,
-    fixtureId: fixture.id,
-    solverAperture: run.raw.aperture as number,
-    lensWidestAperture: lensLimit as number,
-    undeclaredStops: undeclared,
-    boundStops: bound,
   };
 }
 
@@ -462,10 +383,9 @@ export function checkLadderRun(run: LadderRun, fixture: GearFixture): string[] {
 
   // The identity the whole mode exists to assert: the triple either exposes
   // the scene correctly, or is short by exactly the amount it declares. The
-  // only slack is the light the solver's own aperture-to-a-tenth rounding can
-  // account for, which is bounded by the run itself and reported separately.
+  // only slack is float noise.
   const gap = run.deliveredShortfallStops;
-  const slack = IDENTITY_TOLERANCE_STOPS + undeclaredApertureAllowance(run, fixture);
+  const slack = IDENTITY_TOLERANCE_STOPS;
   if (rounded.shortfallStops > 0) {
     if (Math.abs(gap - rounded.shortfallStops) > slack) {
       v.push(
@@ -487,23 +407,19 @@ export function checkLadderRun(run: LadderRun, fixture: GearFixture): string[] {
 export type LadderReport = {
   runs: LadderRun[];
   violations: string[];
-  findings: LadderFinding[];
 };
 
 export function runLadderSweep(entries: readonly CorpusEntry[]): LadderReport {
   const runs: LadderRun[] = [];
   const violations: string[] = [];
-  const findings: LadderFinding[] = [];
   for (const entry of entries) {
     for (const fixture of GEAR_FIXTURES) {
       const run = runLadder(entry, fixture);
       runs.push(run);
       violations.push(...checkLadderRun(run, fixture));
-      const finding = ladderFinding(run, fixture);
-      if (finding) findings.push(finding);
     }
   }
-  return { runs, violations, findings };
+  return { runs, violations };
 }
 
 // ─── Statistics and stratification ────────────────────────────────────────────
@@ -1381,7 +1297,6 @@ export type LadderJsonReport = {
     recAbsError: number;
   }[];
   violations: string[];
-  findings: LadderFinding[];
 };
 
 export function ladderJson(
@@ -1415,7 +1330,6 @@ export function ladderJson(
       recAbsError: r.recAbsError,
     })),
     violations: report.violations,
-    findings: report.findings,
   };
 }
 
@@ -1474,29 +1388,6 @@ export function renderLadderMarkdown(json: LadderJsonReport): string {
     lines.push("### Violations", "");
     for (const v of json.violations) lines.push(`- ${v}`);
     lines.push("");
-  }
-
-  // Reported, never gated. The ladder's too-bright branch rounds the
-  // stopped-down aperture narrower to a tenth of a stop for display and
-  // leaves shortfallStops at 0, so the triple is fractionally underexposed
-  // without saying so. Bounded and small, but it is a finding about
-  // src/calculator/ladder.ts, not something this harness resolves.
-  if (json.findings.length > 0) {
-    lines.push(
-      "### Findings — undeclared aperture rounding",
-      "",
-      "`narrowerTenth()` in `src/calculator/ladder.ts` rounds a stopped-down aperture",
-      "narrower for display and returns `shortfallStops: 0`. The light that costs is",
-      "real but undeclared. Each row is within the bound that rounding can explain.",
-      "",
-      "| entry | fixture | lens widest | solver aperture | undeclared stops | bound |",
-      "| --- | --- | ---: | ---: | ---: | ---: |",
-      ...json.findings.map(
-        (f) =>
-          `| ${f.entryId} | \`${f.fixtureId}\` | ${formatAperture(f.lensWidestAperture)} | ${formatAperture(f.solverAperture)} | ${f.undeclaredStops.toFixed(3)} | ${f.boundStops.toFixed(3)} |`
-      ),
-      ""
-    );
   }
 
   lines.push(
@@ -1752,13 +1643,8 @@ async function main(): Promise<void> {
       renderLadderMarkdown(json)
     );
     for (const v of report.violations) console.error(`VIOLATION ${v}`);
-    for (const f of report.findings) {
-      console.error(
-        `FINDING ${f.kind} ${f.entryId}/${f.fixtureId}: ${f.undeclaredStops.toFixed(3)} stops undeclared (bound ${f.boundStops.toFixed(3)})`
-      );
-    }
     console.log(
-      `ladder: ${report.runs.length} solves across ${entries.length} entries, ${report.violations.length} violations, ${report.findings.length} findings`
+      `ladder: ${report.runs.length} solves across ${entries.length} entries, ${report.violations.length} violations`
     );
     console.log(`wrote ${jsonPath}`);
     console.log(`wrote ${mdPath}`);

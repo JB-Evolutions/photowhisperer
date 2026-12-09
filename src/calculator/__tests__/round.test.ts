@@ -8,6 +8,7 @@ import {
 } from "../constants";
 import {
   DEFAULT_ISO_CEILING,
+  DEFAULT_SHOOTING_STYLE,
   effectiveIsoCeiling,
   INTENT_STOPS,
   LIGHT_CONDITION_EV,
@@ -19,6 +20,10 @@ import {
   type SubjectMotion,
   type Support,
 } from "../../lib/contract/types";
+
+// The opts production solves with for a profile with no stored shooting style
+// and no preset (orchestrate.ts solveAndFormat, and the eval's LIVE_SOLVE_OPTS).
+const LIVE = { style: DEFAULT_SHOOTING_STYLE };
 
 function solution(overrides: Partial<ExposureSolution>): ExposureSolution {
   return {
@@ -118,14 +123,19 @@ describe("roundToCameraSteps — safe direction holds for every solveExposure ou
   const supports: Support[] = ["handheld", "tripod"];
 
   it("aperture never wider, shutter never below the floor, ISO never lower, all on camera steps", () => {
+    // The anchored solve only returns a null aperture for a "widest" preset on
+    // an unknown lens, so the sweep also runs deep_sky to keep that branch hit.
     let count = 0;
+    let nullApertures = 0;
+    for (const opts of [LIVE, { ...LIVE, preset: "deep_sky" as const }])
     for (const light of lights) for (const intent of intents) for (const motion of motions)
       for (const support of supports) for (const body of bodies) for (const lens of lenses)
         for (const focalMm of [18, 35, 55]) {
-          const exact = solveExposure({ sceneEv: LIGHT_CONDITION_EV[light], intent, motion, support, body, lens, focalMm });
+          const exact = solveExposure({ sceneEv: LIGHT_CONDITION_EV[light], intent, motion, support, body, lens, focalMm }, opts);
           const r = roundToCameraSteps(exact, Infinity);
 
           if (exact.aperture == null) {
+            nullApertures++;
             expect(r.aperture).toBeNull();
           } else {
             expect(r.aperture!).toBeGreaterThanOrEqual(exact.aperture);
@@ -134,12 +144,16 @@ describe("roundToCameraSteps — safe direction holds for every solveExposure ou
           expect(r.shutterS).toBeLessThanOrEqual(exact.floor.floorS * (1 + 1e-9));
           expect(r.shutterS).toBeLessThanOrEqual(exact.shutterS * (1 + 1e-9));
           expect(CAMERA_SHUTTER_STEPS_S).toContain(r.shutterS);
-          expect(r.iso).toBeGreaterThanOrEqual(exact.iso);
+          // Same 1e-9 relative tolerance round.ts uses to treat a value as already
+          // on a step: the anchored solve returns float ISO (4000.000000000001),
+          // which rounds to the 4000 step rather than up to 5000.
+          expect(r.iso).toBeGreaterThanOrEqual(exact.iso * (1 - 1e-9));
           expect(CAMERA_ISO_STEPS).toContain(r.iso);
           expect(r.shortfallStops).toBeGreaterThanOrEqual(0);
           count++;
         }
     expect(count).toBeGreaterThan(0);
+    expect(nullApertures).toBeGreaterThan(0);
   });
 });
 
@@ -157,7 +171,7 @@ describe("roundToCameraSteps — isoCeiling clamps rounded ISO", () => {
     const capped: BodyProfile = { ...FULL_FRAME, isoMode: "capped", isoMax: 3000 };
     // Fast motion puts the floor at 1/250, so this scene wants ~ISO 5066 and
     // the exact solve pins ISO to the 3000 cap.
-    const exact = solveExposure({ sceneEv: LIGHT_CONDITION_EV.night_no_street, intent: "natural", motion: "fast", support: "handheld", focalMm: 50, body: capped, lens: FIFTY_PRIME });
+    const exact = solveExposure({ sceneEv: LIGHT_CONDITION_EV.night_no_street, intent: "natural", motion: "fast", support: "handheld", focalMm: 50, body: capped, lens: FIFTY_PRIME }, LIVE);
     expect(exact.iso).toBe(3000);
 
     const unclamped = roundToCameraSteps(exact, Infinity);
@@ -173,7 +187,7 @@ describe("roundToCameraSteps — isoCeiling clamps rounded ISO", () => {
     for (const isoValue of [100, 400, 3000]) {
       const locked: BodyProfile = { ...FULL_FRAME, isoMode: "locked", isoValue };
       for (const light of Object.keys(LIGHT_CONDITION_EV) as LightCondition[]) {
-        const exact = solveExposure({ sceneEv: LIGHT_CONDITION_EV[light], intent: "natural", motion: "static", support: "handheld", focalMm: 50, body: locked, lens: FIFTY_PRIME });
+        const exact = solveExposure({ sceneEv: LIGHT_CONDITION_EV[light], intent: "natural", motion: "static", support: "handheld", focalMm: 50, body: locked, lens: FIFTY_PRIME }, LIVE);
         expect(roundToCameraSteps(exact, locked.isoValue!).iso).toBe(isoValue);
       }
     }
@@ -212,7 +226,7 @@ describe("effectiveIsoCeiling — what the body states beats the default", () =>
   it("an auto body never exceeds the default ceiling, in any light", () => {
     for (const light of Object.keys(LIGHT_CONDITION_EV) as LightCondition[]) {
       for (const motion of ["static", "fast"] as SubjectMotion[]) {
-        const exact = solveExposure({ sceneEv: LIGHT_CONDITION_EV[light], intent: "moody", motion, support: "handheld", focalMm: 50, body: FULL_FRAME, lens: FIFTY_PRIME });
+        const exact = solveExposure({ sceneEv: LIGHT_CONDITION_EV[light], intent: "moody", motion, support: "handheld", focalMm: 50, body: FULL_FRAME, lens: FIFTY_PRIME }, LIVE);
         const r = roundToCameraSteps(exact, effectiveIsoCeiling(FULL_FRAME));
         expect(r.iso).toBeLessThanOrEqual(DEFAULT_ISO_CEILING);
       }
@@ -220,28 +234,31 @@ describe("effectiveIsoCeiling — what the body states beats the default", () =>
   });
 
   it("night_moonlit on an auto body pins ISO to 6400 and reports what the ceiling cost", () => {
-    const exact = solveExposure({ sceneEv: LIGHT_CONDITION_EV.night_moonlit, intent: "natural", motion: "static", support: "handheld", focalMm: 50, body: FULL_FRAME, lens: FIFTY_PRIME });
+    const exact = solveExposure({ sceneEv: LIGHT_CONDITION_EV.night_moonlit, intent: "natural", motion: "static", support: "handheld", focalMm: 50, body: FULL_FRAME, lens: FIFTY_PRIME }, LIVE);
     const r = roundToCameraSteps(exact, effectiveIsoCeiling(FULL_FRAME));
 
-    // The ladder stops at the same ceiling the rounder clamps to, so the whole
+    // The solve stops at the same ceiling the rounder clamps to, so the whole
     // shortfall is already counted before rounding and the clamp is a no-op.
     expect(exact.iso).toBe(DEFAULT_ISO_CEILING);
     expect(exact.shortfallStops).toBeGreaterThan(0);
     expect(r.iso).toBe(DEFAULT_ISO_CEILING);
     expect(r.shortfallStops).toBeCloseTo(exact.shortfallStops, 9);
-    expect(exact.ladderTrace.some((l) => l.includes("6400 ceiling"))).toBe(true);
+    // Clamped AT 6400, not merely landed there: the same scene on a body
+    // capped higher rides past 6400, so the ceiling set it, not the light.
+    const uncapped = solveExposure({ sceneEv: LIGHT_CONDITION_EV.night_moonlit, intent: "natural", motion: "static", support: "handheld", focalMm: 50, body: { ...FULL_FRAME, isoMode: "capped", isoMax: 12800 }, lens: FIFTY_PRIME }, LIVE);
+    expect(uncapped.iso).toBeGreaterThan(DEFAULT_ISO_CEILING);
     expect(exact.ladderTrace.some((l) => l.includes("25600"))).toBe(false);
   });
 
   it("a body declaring isoMax 12800 reaches 12800", () => {
     const big: BodyProfile = { ...FULL_FRAME, isoMode: "capped", isoMax: 12800 };
-    const exact = solveExposure({ sceneEv: LIGHT_CONDITION_EV.night_moonlit, intent: "natural", motion: "static", support: "handheld", focalMm: 50, body: big, lens: FIFTY_PRIME });
+    const exact = solveExposure({ sceneEv: LIGHT_CONDITION_EV.night_moonlit, intent: "natural", motion: "static", support: "handheld", focalMm: 50, body: big, lens: FIFTY_PRIME }, LIVE);
     expect(roundToCameraSteps(exact, effectiveIsoCeiling(big)).iso).toBe(12800);
   });
 
   it("a capped body at 3000 still returns 3000", () => {
     const capped: BodyProfile = { ...FULL_FRAME, isoMode: "capped", isoMax: 3000 };
-    const exact = solveExposure({ sceneEv: LIGHT_CONDITION_EV.night_no_street, intent: "natural", motion: "fast", support: "handheld", focalMm: 50, body: capped, lens: FIFTY_PRIME });
+    const exact = solveExposure({ sceneEv: LIGHT_CONDITION_EV.night_no_street, intent: "natural", motion: "fast", support: "handheld", focalMm: 50, body: capped, lens: FIFTY_PRIME }, LIVE);
     expect(roundToCameraSteps(exact, effectiveIsoCeiling(capped)).iso).toBe(3000);
   });
 });
@@ -263,19 +280,20 @@ describe("subject-brightness conditions anchor on the subject, not the ambient d
   });
 
   it("shooting the moon on a long lens is a daylight-class exposure, not a multi-second one", () => {
-    const exact = solveExposure({ sceneEv: LIGHT_CONDITION_EV.moon_subject, intent: "natural", motion: "static", support: "handheld", focalMm: 400, body: FULL_FRAME, lens: TELE });
+    const exact = solveExposure({ sceneEv: LIGHT_CONDITION_EV.moon_subject, intent: "natural", motion: "static", support: "handheld", focalMm: 400, body: FULL_FRAME, lens: TELE }, LIVE);
     const r = roundToCameraSteps(exact, effectiveIsoCeiling(FULL_FRAME));
 
     expect(r.iso).toBe(100);
     expect(r.aperture).toBe(5.6);
     // 1/1250: far faster than the 1/125 of the looney-11 rule of thumb, because
-    // the ladder opens to f/5.6 before it touches the shutter. Same light.
+    // the f/4 anchor is out of reach at 400mm and the solve starts from f/5.6.
+    // Same light.
     expect(r.shutterS).toBeLessThanOrEqual(1 / 125);
     expect(exact.shortfallStops).toBe(0);
   });
 
   it("the same frame read as ambient moonlight is pinned at the ISO ceiling and badly short", () => {
-    const ambient = solveExposure({ sceneEv: LIGHT_CONDITION_EV.night_moonlit, intent: "natural", motion: "static", support: "handheld", focalMm: 400, body: FULL_FRAME, lens: TELE });
+    const ambient = solveExposure({ sceneEv: LIGHT_CONDITION_EV.night_moonlit, intent: "natural", motion: "static", support: "handheld", focalMm: 400, body: FULL_FRAME, lens: TELE }, LIVE);
     const r = roundToCameraSteps(ambient, effectiveIsoCeiling(FULL_FRAME));
 
     expect(r.iso).toBe(DEFAULT_ISO_CEILING);
@@ -284,7 +302,7 @@ describe("subject-brightness conditions anchor on the subject, not the ambient d
 
   it("fireworks, stage_lit and neon_signage all sit in reachable light", () => {
     for (const light of ["fireworks", "stage_lit", "neon_signage"] as LightCondition[]) {
-      const exact = solveExposure({ sceneEv: LIGHT_CONDITION_EV[light], intent: "natural", motion: "static", support: "handheld", focalMm: 400, body: FULL_FRAME, lens: TELE });
+      const exact = solveExposure({ sceneEv: LIGHT_CONDITION_EV[light], intent: "natural", motion: "static", support: "handheld", focalMm: 400, body: FULL_FRAME, lens: TELE }, LIVE);
       expect(roundToCameraSteps(exact, effectiveIsoCeiling(FULL_FRAME)).shortfallStops).toBe(0);
     }
   });
