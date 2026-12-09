@@ -129,7 +129,7 @@ describe("computeShutterFloor with a style", () => {
     expect(f.explain.length).toBeGreaterThan(0);
   });
 
-  it("same inputs without style → the Wave 1 stabilised floor (snapshot value)", () => {
+  it("same inputs without style → the base stabilised floor, capped at 1/4", () => {
     const f = computeShutterFloor(floorArgs);
     // 1/24 × 2³ = 1/3, capped at the 1/4 stabilised handheld limit.
     expect(f).toEqual({

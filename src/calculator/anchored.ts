@@ -83,13 +83,13 @@ export function solveAnchored(args: SolveArgs, opts: AnchoredOpts): ExposureSolu
   const targetEv = baseEv - INTENT_STOPS[intent];
 
   // b. Aperture anchor. null means only "widest your lens allows". An unknown
-  //    lens gets the Wave 1 notional aperture as its wide limit and the
+  //    lens gets UNKNOWN_LENS_NOTIONAL_APERTURE as its wide limit and the
   //    aperture is still returned as a number: every lens reaches
   //    APERTURE_NARROWEST_F, so stopping down is always safe, and opening is
   //    capped at the notional limit. The one null left is a "widest" preset
   //    (deep_sky) on an unknown lens — no number can honestly name it — and
-  //    that case keeps the old behaviour: maths at the notional aperture, no
-  //    aperture rungs.
+  //    that case does its maths at the notional aperture with no aperture
+  //    rungs.
   const lensLimit = apertureAtFocal(lens, focalMm);
   const lensKnown = lensLimit != null;
   const wideLimit = lensLimit ?? UNKNOWN_LENS_NOTIONAL_APERTURE;

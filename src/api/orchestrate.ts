@@ -506,10 +506,10 @@ function solveAndFormat(args: {
   }
 
   // A raw shortfall is a real limit, and so is light the ISO ceiling refuses to
-  // give. The ladder reads the same effectiveIsoCeiling, so it has normally
-  // counted that cost already — but it only consults the ceiling on rung 3,
-  // and a body whose isoBase sits above the ceiling can return from rung 2
-  // reporting no shortfall at an ISO the clamp then takes back. Rounding alone
+  // give. The anchored solve caps ISO at max(isoBase, effectiveIsoCeiling), so
+  // it has normally counted that cost already — but a body whose isoBase sits
+  // above its ceiling starts the solve above the ceiling the clamp enforces,
+  // and can report no shortfall at an ISO the clamp then takes back. Rounding alone
   // can open a sliver of a gap (a too-bright scene's shutter snapping faster),
   // which is not a limit and must not be reported as one.
   const clampedByIsoCeiling = raw.iso > isoCeiling * (1 + 1e-9);
