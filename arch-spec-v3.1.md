@@ -52,7 +52,9 @@ User (browser)
 │  │  └─ Returns: ok | clarification_required | invalid_input      │
 │  │                                                               │
 │  │  Stage 2 (only if classifier returned "ok"):                  │
-│  │     calculateSettings(scene)  [SEALED]                        │
+│  │     solveAndFormat → solveExposure (ladder.ts)                │
+│  │       → solveAnchored (anchored.ts)                           │
+│  │       → roundToCameraSteps (round.ts)                         │
 │  │                                                               │
 │  ▼                                                               │
 │  If status === "ok":                                             │
@@ -73,7 +75,7 @@ User (browser)
 | API gateway | Next.js App Router | Route handling, middleware, request/response formatting |
 | Database | Supabase Postgres | Tables: users, subscriptions, usage_tracking, camera_profiles, sessions, session_messages, credit_balances |
 | Classifier | `src/api/classifier.ts` | Anthropic call. Returns structured scene JSON. Receives camera profile and prior context. |
-| Calculator | `src/calculator/*` | Pure EV solver. **SEALED.** 21 tests. |
+| Calculator | `src/calculator/*` | Pure EV solver. `solveExposure` (ladder.ts) validates the scene EV and hands to `solveAnchored` (anchored.ts): aperture and ISO are the user's anchors, shutter is the consequence, held between the motion/shake floor and the fastest shutter; anchors give way in a fixed order and any light still missing is reported as `shortfallStops`. `roundToCameraSteps` (round.ts) then snaps the exact values to camera third-stop steps in each value's safe direction. |
 | Orchestrator | `src/api/orchestrate.ts` | `getSettings()` — combines classifier and calculator, handles errors. |
 | Quota fn | `check_and_increment_quota_with_credits()` Postgres function | Atomic check + increment, consuming from credits when tier exhausted |
 | Stripe handlers | Next.js API routes | Subscription webhooks + one-time credit-pack webhooks |

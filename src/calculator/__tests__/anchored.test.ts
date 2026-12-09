@@ -129,7 +129,7 @@ describe("computeShutterFloor with a style", () => {
     expect(f.explain.length).toBeGreaterThan(0);
   });
 
-  it("same inputs without style → the Wave 1 stabilised floor (snapshot value)", () => {
+  it("same inputs without style → the base stabilised floor, capped at 1/4", () => {
     const f = computeShutterFloor(floorArgs);
     // 1/24 × 2³ = 1/3, capped at the 1/4 stabilised handheld limit.
     expect(f).toEqual({
@@ -365,21 +365,6 @@ describe("solveExposure anchored path", () => {
     expect(r.escalations).toEqual(s.escalations);
     const u = solve({ light: "overcast", lens: UNKNOWN_LENS });
     expect(roundToCameraSteps(u, effectiveIsoCeiling(FULL_FRAME)).apertureUnverified).toBe(true);
-  });
-
-  it("Wave 1 path carries neither field", () => {
-    const s = solveExposure({
-      sceneEv: 13,
-      intent: "natural",
-      focalMm: 50,
-      body: FULL_FRAME,
-      lens: FIFTY_PRIME,
-      motion: "static",
-      support: "handheld",
-    });
-    expect("anchorsHeld" in s).toBe(false);
-    expect("escalations" in s).toBe(false);
-    expect("apertureUnverified" in s).toBe(false);
   });
 });
 

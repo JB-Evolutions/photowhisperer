@@ -88,7 +88,8 @@ export type ExposureSolution = {
   shortfallStops: number;         // >0 = cannot reach target exposure
   floor: ShutterFloor;
   ladderTrace: string[];
-  // Present only on the anchored (style) solve, absent on the Wave 1 path.
+  // Always set by solveAnchored. Optional in the type so a hand-built
+  // ExposureSolution (e.g. a test fixture) may omit them.
   anchorsHeld?: { aperture: boolean; iso: boolean };
   escalations?: string[];         // user-facing reasons an anchor was abandoned
   // Anchored solve only: the lens is unknown and the aperture returned is

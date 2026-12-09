@@ -21,10 +21,8 @@ const cubeClass = [
 const labelClass = "text-[11px] font-body font-medium uppercase tracking-widest text-text-muted";
 const hintClass  = "text-[13px] font-body leading-[1.5] text-text-muted";
 
-// STANDARD_ISOS mirrors calculate.ts's constant of the same name — a
-// full-stop grid. Kept as a standalone copy (rather than an import) so this
-// client bundle doesn't pull in calculator internals; keep in sync by hand
-// if that grid ever changes.
+// Full-stop ISO grid for the ±1 stop nudge below. Local to this client
+// component so the bundle doesn't pull in calculator internals.
 const STANDARD_ISOS = [100, 200, 400, 800, 1600, 3200, 6400, 12800];
 
 export const NUDGE_STOPS = [-1, 0, 1] as const;

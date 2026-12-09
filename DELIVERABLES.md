@@ -119,325 +119,46 @@ Return only the JSON object. Nothing before, nothing after, no fences, no commen
 
 ---
 
-## 2. EV Calculator Module — Claude Code Prompt
+## 2. EV Calculator — the live solve
 
-Paste this entire block into a fresh Claude Code window. CC will produce a complete, tested calculator module.
+This section originally held the v1 build prompt for `calculateSettings()`. That function, its constants and its tests have been removed; what follows is the solve production runs.
 
-````
-Build the EV calculator module for Photo Whisperer. The classifier model returns a scene description (JSON object); this module turns it into final camera settings.
+### Path
 
-## Project structure
+`getSettings()` → `solveAndFormat()` (`src/api/orchestrate.ts`) → `solveExposure(args, opts)` (`src/calculator/ladder.ts`) → `solveAnchored()` (`src/calculator/anchored.ts`) → `roundToCameraSteps()` (`src/calculator/round.ts`).
 
-Create these files in the project (assume an existing TypeScript project with strict mode enabled — adapt to JS if the project is JS):
+### Inputs
 
-- `src/calculator/types.ts` — TypeScript types for input and output
-- `src/calculator/constants.ts` — standard apertures, shutters, ISOs, motion floors, WB color temps
-- `src/calculator/calculate.ts` — main `calculateSettings()` function
-- `src/calculator/format.ts` — `formatAperture()`, `formatShutter()` helpers
-- `src/calculator/__tests__/calculate.test.ts` — unit tests using whatever test runner the project uses (Vitest / Jest)
+- `sceneEv` — scene EV at ISO 100. A text request passes `LIGHT_CONDITION_EV[condition]`; a photo passes `resolveSceneEv()`'s `scene_ev`. Used as given, never bucketed.
+- `intent`, `focalMm`, `body`, `lens`, `motion`, `support` — from the classified scene and the user's gear.
+- `opts.style` — the user's shooting style (`resolveShootingStyle(gear, body)`; `DEFAULT_SHOOTING_STYLE` when none is stored).
+- `opts.preset` — optional aperture preset. `moon_subject` light always solves with `"moon"`; otherwise the classifier's `shot_preset`.
 
-If the project doesn't exist yet, create it as a TypeScript project with Vitest. Use ES modules. No external dependencies for the calculator itself.
+### Solve (`solveExposure` → `solveAnchored`)
 
-## Types
+Aperture and ISO are the user's anchors; shutter is the consequence: t = N² × 100 / (2^EV × ISO).
 
-```ts
-// types.ts
-export type MotionTier = "stationary" | "slow" | "moderate" | "fast" | "very_fast";
-export type Support = "handheld" | "tripod" | "stabilized";
-export type CreativeIntent = "shallow_dof" | "deep_dof" | "standard";
-export type WhiteBalance = "daylight" | "cloudy" | "shade" | "tungsten" | "fluorescent" | "flash" | "auto";
+1. `solveExposure` throws `RangeError` on a non-finite `sceneEv`, then hands to `solveAnchored`.
+2. **Target.** A preset with its own subject EV (the moon) replaces `sceneEv`. Intent (`INTENT_STOPS`) shifts the target once and is never revisited.
+3. **Aperture anchor.** The preset's f-number or `style.aperturePreferred`, clamped between the lens's widest at `focalMm` and `APERTURE_NARROWEST_F`. An unknown lens uses `UNKNOWN_LENS_NOTIONAL_APERTURE` as its wide limit; only a `"widest"` preset on an unknown lens returns `aperture: null`.
+4. **ISO anchor.** Locked bodies use `isoValue`. Otherwise `style.isoPreferred` (never below `isoBase`), with a ceiling of `max(isoBase, effectiveIsoCeiling(body))` and a soft limit of `style.isoSoftMax`.
+5. **Shutter floor.** `computeShutterFloor(args, style)`: the reciprocal rule (× crop factor) extended by stabilisation and capped at `STABILISED_HANDHELD_MAX_S`, the style's handheld minimum, and the subject-motion floor `SUBJECT_MOTION_MIN_S`. A tripod drops the handheld terms (`TRIPOD_LONG_EXPOSURE_LIMIT_S` or the subject floor).
+6. **Too dark** (needed shutter slower than the floor). The shutter holds at the floor. Without a preset: open the aperture to the style's wide band, then to the lens's widest; raise ISO to the soft limit, then to the ceiling. With a preset: ISO to the soft limit first, then open, then ISO to the ceiling. Leaving the style's band adds a user-facing escalation. Whatever is still missing is `shortfallStops`.
+7. **Too bright** (needed shutter faster than `SHUTTER_FASTEST_S`). The shutter holds at the fastest; lower ISO toward `isoBase`, then stop down to the style's narrow band, then to `APERTURE_NARROWEST_F`. Any excess left is an ND-filter escalation.
+8. **Output** — an `ExposureSolution` with exact, unrounded `aperture`, `shutterS` and `iso`, plus `shortfallStops`, `floor`, `ladderTrace`, `anchorsHeld`, `escalations` and `apertureUnverified` (unknown lens, aperture wider than f/8).
 
-export interface SceneInput {
-  scene_ev: number;
-  motion_tier: MotionTier;
-  support: Support;
-  focal_length_mm: number;
-  focal_length_assumed: boolean;
-  creative_intent: CreativeIntent;
-  white_balance: WhiteBalance;
-  scene_summary?: string;
-}
+### Rounding (`roundToCameraSteps`)
 
-export interface SettingsOutput {
-  status: "ok";
-  iso: number;
-  aperture: string;          // "f/5.6"
-  shutter_speed: string;     // "1/500" or "2\"" for >= 1s
-  white_balance: WhiteBalance;
-  color_temperature: string | null;  // "5500K" or null when WB is auto
-  assumptions: string[];
-  warnings: string[];
-  scene_summary?: string;    // pass-through from classifier
-}
-```
+Called with `effectiveIsoCeiling(body)`. Each value snaps to the camera's third-stop scale in its safe direction: aperture narrower, shutter faster, ISO up and then clamped down to the ceiling. `shortfallStops` is recomputed to include the light rounding lost.
 
-## Constants
+### Formatting (`solveAndFormat`)
 
-```ts
-export const STANDARD_APERTURES = [1.4, 1.8, 2.0, 2.8, 4.0, 5.6, 8.0, 11.0, 16.0];
-export const STANDARD_SHUTTERS = [
-  1/8000, 1/4000, 1/2000, 1/1000, 1/500, 1/250, 1/125, 1/60,
-  1/30, 1/15, 1/8, 1/4, 1/2, 1, 2, 4, 8, 15, 30
-];
-export const STANDARD_ISOS = [100, 200, 400, 800, 1600, 3200, 6400, 12800];
+`formatAperture` / `formatShutter` for display, `WB_COLOR_TEMP` for the colour temperature, and assumptions built from defaulted fields, lens notes, any shortfall of 0.05 stops or more, the solve's escalations and the unverified-aperture note.
 
-export const MOTION_FLOORS: Record<MotionTier, number> = {
-  stationary: 1/60,
-  slow: 1/250,
-  moderate: 1/500,
-  fast: 1/1000,
-  very_fast: 1/2000,
-};
+### Tests
 
-export const DEFAULT_APERTURE: Record<CreativeIntent, number> = {
-  shallow_dof: 2.0,
-  deep_dof: 8.0,
-  standard: 5.6,
-};
-
-export const WB_COLOR_TEMP: Record<WhiteBalance, number | null> = {
-  daylight: 5500, cloudy: 6500, shade: 7500,
-  tungsten: 3000, fluorescent: 4000, flash: 5500, auto: null,
-};
-
-export const ISO_MIN = 100;
-export const ISO_MAX = 12800;
-export const TRIPOD_LONG_EXPOSURE_LIMIT_S = 30;
-export const FLASH_SYNC_SHUTTER_S = 1/200;
-export const FLASH_DEFAULT_ISO = 200;
-```
-
-## Algorithm — calculateSettings()
-
-The function is pure: same input → same output, no side effects.
-
-```
-function calculateSettings(input: SceneInput): SettingsOutput
-```
-
-### Step 1 — Build assumptions/warnings arrays
-
-Initialize empty `assumptions: string[]` and `warnings: string[]`.
-
-If `input.focal_length_assumed === true`, push to assumptions:
-`"Assumed " + input.focal_length_mm + "mm full-frame focal length (handheld, not specified)."`
-
-### Step 2 — Flash override
-
-If `input.white_balance === "flash"`, the flash provides the exposure, not the ambient EV math. Skip the solver entirely:
-
-- shutter = `FLASH_SYNC_SHUTTER_S` (1/200)
-- aperture = `DEFAULT_APERTURE[input.creative_intent]`
-- iso = `FLASH_DEFAULT_ISO` (200)
-- color_temperature = "5500K"
-- If `input.support === "handheld"` AND `1 / input.focal_length_mm < FLASH_SYNC_SHUTTER_S`, the lens needs a faster shutter than sync allows. Push warning: `"Lens long enough that handheld at flash sync speed may show shake; consider tripod or high-speed sync."`
-- Return immediately.
-
-### Step 3 — Compute shutter floor
-
-```
-const motionFloor = MOTION_FLOORS[input.motion_tier];
-let floor: number;
-
-if (input.support === "handheld") {
-  const shakeFloor = 1 / input.focal_length_mm;
-  floor = Math.min(motionFloor, shakeFloor);  // faster of the two
-} else if ((input.support === "tripod" || input.support === "stabilized") 
-           && input.motion_tier === "stationary") {
-  floor = TRIPOD_LONG_EXPOSURE_LIMIT_S;  // allow long exposures
-} else {
-  floor = motionFloor;
-}
-```
-
-### Step 4 — Pick initial shutter
-
-`shutter = slowestStandardShutterMeetingFloor(floor)`
-
-Helper:
-```ts
-function slowestStandardShutterMeetingFloor(floor: number): number {
-  const valid = STANDARD_SHUTTERS.filter(s => s <= floor);
-  return valid.length > 0 ? Math.max(...valid) : STANDARD_SHUTTERS[0];
-}
-```
-
-### Step 5 — Pick initial aperture
-
-`aperture = DEFAULT_APERTURE[input.creative_intent]`
-
-### Step 6 — Solve for ISO
-
-```ts
-function solveIso(scene_ev: number, aperture: number, shutter_seconds: number): number {
-  const ev100 = Math.log2((aperture * aperture) / shutter_seconds);
-  return 100 * Math.pow(2, ev100 - scene_ev);
-}
-```
-
-`isoIdeal = solveIso(input.scene_ev, aperture, shutter)`
-
-### Step 7 — Reconcile: too bright (isoIdeal < 100)
-
-```
-if (isoIdeal < ISO_MIN) {
-  // Speed up shutter
-  const stops = Math.log2(ISO_MIN / isoIdeal);
-  const idx = STANDARD_SHUTTERS.indexOf(shutter);
-  const newIdx = Math.max(0, idx - Math.round(stops));
-  shutter = STANDARD_SHUTTERS[newIdx];
-  isoIdeal = solveIso(input.scene_ev, aperture, shutter);
-
-  // Still too bright? Close aperture
-  if (isoIdeal < ISO_MIN) {
-    const stops2 = Math.log2(ISO_MIN / isoIdeal);
-    const apIdx = STANDARD_APERTURES.indexOf(aperture);
-    const newApIdx = Math.min(STANDARD_APERTURES.length - 1, apIdx + Math.round(stops2));
-    aperture = STANDARD_APERTURES[newApIdx];
-    isoIdeal = solveIso(input.scene_ev, aperture, shutter);
-  }
-}
-```
-
-### Step 8 — Reconcile: too dark (isoIdeal > 12800)
-
-```
-if (isoIdeal > ISO_MAX) {
-  // Open aperture
-  const stops = Math.log2(isoIdeal / ISO_MAX);
-  const apIdx = STANDARD_APERTURES.indexOf(aperture);
-  const newApIdx = Math.max(0, apIdx - Math.round(stops));
-  if (newApIdx !== apIdx) {
-    aperture = STANDARD_APERTURES[newApIdx];
-    isoIdeal = solveIso(input.scene_ev, aperture, shutter);
-  }
-
-  // Still too dark? Lengthen shutter ONLY if tripod + stationary
-  if (isoIdeal > ISO_MAX 
-      && (input.support === "tripod" || input.support === "stabilized") 
-      && input.motion_tier === "stationary") {
-    const stopsLeft = Math.log2(isoIdeal / ISO_MAX);
-    const curIdx = STANDARD_SHUTTERS.indexOf(shutter);
-    const newIdx = Math.min(STANDARD_SHUTTERS.length - 1, curIdx + Math.round(stopsLeft));
-    shutter = STANDARD_SHUTTERS[newIdx];
-    isoIdeal = solveIso(input.scene_ev, aperture, shutter);
-  }
-
-  // Still too dark? Cap ISO and warn
-  if (isoIdeal > ISO_MAX) {
-    isoIdeal = ISO_MAX;
-    warnings.push("Scene darker than calculator can fully expose. Image may be underexposed; consider tripod, longer exposure, or flash.");
-  }
-}
-```
-
-### Step 9 — Round ISO to standard
-
-```ts
-function roundIsoToStandard(iso: number): number {
-  if (iso <= STANDARD_ISOS[0]) return STANDARD_ISOS[0];
-  if (iso >= STANDARD_ISOS[STANDARD_ISOS.length - 1]) return STANDARD_ISOS[STANDARD_ISOS.length - 1];
-  for (let i = 0; i < STANDARD_ISOS.length - 1; i++) {
-    const a = STANDARD_ISOS[i], b = STANDARD_ISOS[i + 1];
-    if (a <= iso && iso <= b) {
-      return (iso - a) > (b - iso) ? b : a;
-    }
-  }
-  return STANDARD_ISOS[STANDARD_ISOS.length - 1];
-}
-
-const iso = roundIsoToStandard(Math.max(ISO_MIN, Math.min(ISO_MAX, isoIdeal)));
-```
-
-### Step 10 — Final sanity warnings
-
-```
-if (input.support === "handheld" && shutter >= 1) {
-  warnings.push("Shutter is 1 second or longer; tripod required for sharp results.");
-}
-```
-
-### Step 11 — Build output
-
-```ts
-const colorTemp = WB_COLOR_TEMP[input.white_balance];
-return {
-  status: "ok",
-  iso,
-  aperture: formatAperture(aperture),
-  shutter_speed: formatShutter(shutter),
-  white_balance: input.white_balance,
-  color_temperature: colorTemp !== null ? `${colorTemp}K` : null,
-  assumptions,
-  warnings,
-  scene_summary: input.scene_summary,
-};
-```
-
-## Format helpers
-
-```ts
-export function formatAperture(ap: number): string {
-  return Number.isInteger(ap) ? `f/${ap}` : `f/${ap}`;  // "f/8" or "f/5.6"
-}
-
-export function formatShutter(seconds: number): string {
-  if (seconds >= 1) {
-    return Number.isInteger(seconds) ? `${seconds}"` : `${seconds}"`;
-  }
-  return `1/${Math.round(1 / seconds)}`;
-}
-```
-
-## Tests
-
-Generate the following unit tests. Each must pass before considering the module done.
-
-### Pure exposure correctness
-
-For each, call `calculateSettings(input)` and assert `result.iso`, `result.aperture`, `result.shutter_speed` exactly.
-
-| # | Input scene | Expected ISO | Expected aperture | Expected shutter |
-|---|---|---|---|---|
-| 1 | ev=15, stationary, handheld, 85mm, standard, daylight | 100 | f/5.6 | 1/1000 |
-| 2 | ev=15, moderate, handheld, 50mm, standard, daylight | 100 | f/5.6 | 1/1000 |
-| 3 | ev=15, very_fast, handheld, 400mm, standard, daylight | 200 | f/5.6 | 1/2000 |
-| 4 | ev=15, very_fast, handheld, 600mm, standard, daylight | 200 | f/5.6 | 1/2000 |
-| 5 | ev=13, fast, handheld, 200mm, standard, cloudy | 400 | f/5.6 | 1/1000 |
-| 6 | ev=11, stationary, tripod, 24mm, deep_dof, cloudy | 100 | f/8 | 1/30 |
-| 7 | ev=8, stationary, handheld, 50mm, standard, fluorescent | 800 | f/5.6 | 1/60 |
-| 8 | ev=11, stationary, handheld, 50mm, standard, shade | 100 | f/5.6 | 1/60 |
-| 9 | ev=5, slow, handheld, 35mm, standard, tungsten | 12800 | f/4 | 1/250 |
-| 10 | ev=15, stationary, handheld, 85mm, shallow_dof, daylight | 100 | f/2 | 1/8000 |
-
-### Edge cases
-
-| # | Input scene | Expected behavior |
-|---|---|---|
-| 11 | ev=8, stationary, tripod, 50mm, standard, flash | iso=200, f/5.6, 1/200, color_temp=5500K (flash override) |
-| 12 | ev=-4, stationary, tripod, 24mm, shallow_dof, daylight | Long exposure (≥4s), no warnings |
-| 13 | ev=15, stationary, handheld, 50mm, standard, daylight, focal_length_assumed=true | assumptions array contains "Assumed 50mm full-frame focal length (handheld, not specified)." |
-| 14 | ev=-4, stationary, handheld, 24mm, standard, auto | warnings array contains an underexposure warning |
-| 15 | ev=8, stationary, handheld, 600mm, standard, flash | warnings array mentions handheld + flash sync issue |
-| 16 | ev=15, stationary, handheld, 50mm, standard, auto | color_temperature is null (not "0K", not omitted) |
-
-### Format helpers
-
-- `formatAperture(5.6)` → `"f/5.6"`
-- `formatAperture(8)` → `"f/8"`
-- `formatShutter(1/500)` → `"1/500"`
-- `formatShutter(2)` → `"2\""`
-- `formatShutter(0.5)` → `"1/2"`
-
-## Done criteria
-
-- All tests pass
-- TypeScript strict mode, no `any`
-- Pure function (no I/O, no globals, no Math.random)
-- No dependencies beyond the test runner
-
-After implementation, run the test suite and confirm 100% pass rate. Do not ship if any test fails.
-````
+- `src/calculator/__tests__/` — `anchored.test.ts` (the solve), `round.test.ts` (rounding over live solve outputs), `ladder.test.ts` (shutter-floor cap and the `sceneEv` guard).
+- `tests/eval/ladder.test.ts` and `tsx scripts/eval-exposure.ts --ladder --manifest tests/eval/fixtures/manifest.json` — every fixture entry against every gear fixture, asserting each recommended triple is exposure-correct or short by exactly what it declares.
 
 ---
 
@@ -491,7 +212,7 @@ export async function getSettings(userText: string): Promise<OrchestrateResult>;
 Logic:
 1. Call the classifier API.
 2. If the response status is "clarification_required" or "invalid_input", return it directly.
-3. If the response status is "ok", call `calculateSettings()` from the calculator module with the parsed scene object.
+3. If the response status is "ok", solve it through the live path in section 2 (`solveAndFormat()` → `solveExposure()` → `roundToCameraSteps()`).
 4. Return the calculator's output (it already has `status: "ok"`).
 5. On any thrown error (network, parse, validation), return `{ status: "error", message: "..." }`. Log the original error to console.
 
@@ -526,7 +247,7 @@ The old list tested final JSON output. The new architecture splits testing into 
 
 ### Layer A — Calculator unit tests (run automatically)
 
-These are in the CC prompt above. They run in your test suite. 16 tests. All must pass before you ship.
+The calculator tests listed in section 2: `src/calculator/__tests__/` and `tests/eval/`, run with `pnpm exec vitest run`. All must pass before you ship.
 
 ### Layer B — Classifier integration tests (run manually in claude.ai Project)
 
@@ -569,7 +290,7 @@ After integrating, run these through your `getSettings()` function (e.g. via a C
 
 ### Pass bar for the migration
 
-- Layer A: 16/16 (deterministic — must be 100%)
+- Layer A: all pass (deterministic — must be 100%)
 - Layer B: 18/20 (allow 2 misclassifications on edge cases — model variance)
 - Layer C: 5/5 (these are the user-facing acceptance tests)
 
@@ -595,13 +316,13 @@ Follow this exact sequence. Each step has a clear gate before moving on.
 4. Mark pass/fail against the "Critical fields to verify" column.
 5. **Gate: 18/20 must pass.** If not, identify which classification rules in the prompt are weak. Patch only those rules. Re-run only the failing tests.
 
-### Step 3 — Build the calculator module (Claude Code, ~30 minutes)
+### Step 3 — Verify the calculator module
 
-1. Open a fresh Claude Code window in your project root.
-2. Paste the entire prompt from section 2.
-3. Let CC build the module + tests.
-4. Run `npm test` (or whatever the test command is).
-5. **Gate: 16/16 unit tests must pass.** If any fail, paste the failure output back into CC and ask it to fix. Do not proceed until all pass.
+The calculator is built; section 2 describes it and there is no build prompt to paste.
+
+1. Run `pnpm exec vitest run`.
+2. Run `pnpm exec tsx scripts/eval-exposure.ts --ladder --manifest tests/eval/fixtures/manifest.json`.
+3. **Gate: every test passes and the ladder sweep reports 0 violations.** Do not proceed until both hold.
 
 ### Step 4 — Build the integration layer (Claude Code, ~20 minutes)
 
@@ -625,16 +346,12 @@ You're done with Step 1 of your build. The calculator works. Now build the rest 
 
 ## 6. Known Limitations Going Forward
 
-These are now in code, not prompt — so fixing them is a code change, not a prompt iteration. Listed in priority order:
+These are in code, not prompt — so fixing them is a code change, not a prompt iteration. Updated against the live solve in section 2; the v1 list also named exposure compensation, crop factor and stabilisation, which the live solve now handles (brightness intent −1/0/+1 stop, `body.cropFactor`, lens OIS and body IBIS capped at `STABILISED_HANDHELD_MAX_S`).
 
-1. **No exposure compensation control.** Users sometimes want a stop over/under for creative effect. Add a `compensation_stops` field to SceneInput and the algorithm later.
-2. **No high-speed sync flash mode.** Flash currently caps at 1/200; modern speedlights do HSS. Edge case for now.
-3. **No crop-factor support.** All focal lengths treated as full-frame equivalent. APS-C and MFT users will get conservative shake floors.
-4. **No image stabilization compensation.** Modern IBIS/OIS gives 2-5 stops of handheld latitude. Calculator is conservative without it.
-5. **scene_ev is a model judgment call.** "Average home interior" might be EV5 or EV7 depending on the room. Variance accepted.
-6. **No panning / motion-blur creative mode.** Adding it requires a new motion_tier value or a separate flag.
-7. **No multi-light mixed-WB scenes.** Tungsten + window daylight → model picks one. Edge case.
-8. **Flash + ambient mix not modeled.** Real flash photography balances both. Currently flash overrides ambient entirely.
+1. **Flash is not modelled.** A `flash` white balance only sets the colour temperature; the solve exposes for ambient light. No flash sync limit, no high-speed sync, no flash + ambient balance.
+2. **scene_ev from text is a model judgment call.** "Average home interior" might be EV5 or EV7 depending on the room. Variance accepted; a photo with EXIF resolves it instead.
+3. **No panning / motion-blur creative mode.** Adding it requires a new `SubjectMotion` value or a separate flag.
+4. **No multi-light mixed-WB scenes.** Tungsten + window daylight → model picks one. Edge case.
 
 These are the new deferred list. Pick from this when you have user feedback telling you which one bites first.
 

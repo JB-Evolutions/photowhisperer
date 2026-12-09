@@ -30,8 +30,10 @@ export function describeShutter(seconds: number): string {
 //
 // cropFactor null is treated as 1.0; the caller owns the assumption line.
 //
-// style is opt-in. Without it this is the Wave 1 floor, unchanged. With it a
-// handheld floor also may not be slower than style.handheldFloorMinS — the
+// style is opt-in. Without it this is the base floor (reciprocal rule,
+// stabilisation, tripod limit, subject motion), which styledShutterFloor
+// builds on. With it — as the anchored solve always calls it — a handheld
+// floor also may not be slower than style.handheldFloorMinS — the
 // reciprocal rule plus stabilisation lets a 24mm with IBIS "hold" 1/4, which a
 // beginner will not.
 export function computeShutterFloor(
@@ -104,11 +106,11 @@ export function computeShutterFloor(
 
 // The fastest (smallest-seconds) of three candidates:
 //   camera shake — reciprocal rule, extended by the better of lens OIS and
-//                  IBIS, capped at STABILISED_HANDHELD_MAX_S (Wave 1 logic)
+//                  IBIS, capped at STABILISED_HANDHELD_MAX_S (the base floor)
 //   beginner     — style.handheldFloorMinS, handheld only
 //   subject      — SUBJECT_MOTION_MIN_S, any support
-// A tripod drops both handheld terms, which leaves exactly what Wave 1 already
-// returns for a tripod (its long-exposure limit, or the subject floor), so
+// A tripod drops both handheld terms, which leaves exactly what the base floor
+// already returns for a tripod (its long-exposure limit, or the subject floor), so
 // that case delegates rather than restating it.
 function styledShutterFloor(
   args: Parameters<typeof computeShutterFloor>[0],
@@ -116,7 +118,7 @@ function styledShutterFloor(
 ): ShutterFloor {
   if (args.support === "tripod") return computeShutterFloor(args);
 
-  // Wave 1 with motion "static" is the camera-shake candidate alone, with its
+  // The base floor with motion "static" is the camera-shake candidate alone, with its
   // own setBy ("reciprocal" or "stabilised") and explain.
   const shake = computeShutterFloor({ ...args, motion: "static" });
   let floor = shake;
