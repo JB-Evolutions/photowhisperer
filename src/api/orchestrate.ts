@@ -444,22 +444,21 @@ export function apertureUnverifiedLine(aperture: number): string {
   return `We couldn't confirm your lens opens to ${formatAperture(aperture)}. If it doesn't, use its widest setting and raise ISO to match.`;
 }
 
-// Whether a photo with a measured EV is of the moon itself, and from which
-// statement. Precedence follows the user's own words first:
+// Whether a photo with a measured EV is of the moon itself:
 //   1. the chip: moon_subject says yes; any other chip says no, and stands
-//   2. the text: if it names any light (moonlit included), that answer stands
-//   3. the model's condition. Today's prompt never asks for one when EXIF is
-//      present, so this can't fire yet; it is ready for the classifier change.
-// token is the text that named the moon, for the assumption line; null otherwise.
+//   2. otherwise the model's condition. Today's prompt never asks for one when
+//      EXIF is present, so this can't fire yet; it is ready for the classifier
+//      change.
+// Text is never read here. "moonrise over the bay" or a bare "moon" can name a
+// landscape as easily as the disc, and on a measured photo that guess would
+// throw away real metering for a black frame. Inferred from text, moon_subject
+// only fills in when there is no measured EV (getSettings, tier 3).
 function moonOnMeasuredPhoto(
   chip: LightCondition | null,
-  text: string,
   modelCondition: LightCondition | null
-): { token: string | null } | null {
-  if (chip !== null) return chip === "moon_subject" ? { token: null } : null;
-  const inferred = inferConditionFromText(text);
-  if (inferred) return inferred.condition === "moon_subject" ? { token: inferred.token } : null;
-  return modelCondition === "moon_subject" ? { token: null } : null;
+): boolean {
+  if (chip !== null) return chip === "moon_subject";
+  return modelCondition === "moon_subject";
 }
 
 // Where the solve's aperture anchor comes from:
@@ -468,12 +467,13 @@ function moonOnMeasuredPhoto(
 //   c. neither → no preset; the user's preferred aperture holds
 // lightCondition is the condition whose EV the solve actually runs on. A
 // measured (EXIF) EV normally has none: a stated condition loses to the
-// photo's own metering. moon_subject is the one exception (getSettings,
-// moonOnMeasuredPhoto). When someone states the moon, the EXIF EV is either
-// already about EV 15 (the camera metered the disc) or reads 2–4 stops too dark
-// (a dark-sky meter averaged in the black around it, and its exposure blows the
-// disc out), so overriding it with EV 15 and the moon preset never makes the
-// answer worse.
+// photo's own metering. moon_subject from the CHIP is the one exception
+// (getSettings, moonOnMeasuredPhoto); moon_subject read from text does not
+// override a measured EV. When someone picks the moon chip, the EXIF EV is
+// either already about EV 15 (the camera metered the disc) or reads 2–4 stops
+// too dark (a dark-sky meter averaged in the black around it, and its exposure
+// blows the disc out), so overriding it with EV 15 and the moon preset never
+// makes the answer worse.
 function presetFor(
   lightCondition: LightCondition | null,
   classifierPreset: AperturePreset | null
@@ -664,18 +664,13 @@ export async function getSettings(
   let lightCondition: LightCondition | null = null;
   const moon =
     resolution.tier === 1 && resolution.scene_ev !== null
-      ? moonOnMeasuredPhoto(options.condition ?? null, conditions, scene.condition)
-      : null;
+      ? moonOnMeasuredPhoto(options.condition ?? null, scene.condition)
+      : false;
 
   if (moon) {
-    // See presetFor: the moon's EV and preset beat the photo's metering.
+    // See presetFor: the moon chip's EV and preset beat the photo's metering.
     sceneEv = LIGHT_CONDITION_EV.moon_subject;
     lightCondition = "moon_subject";
-    if (moon.token !== null) {
-      lightAssumptions.push(
-        `Light read as ${CONDITION_LABEL.moon_subject} from "${moon.token}".`
-      );
-    }
   } else if (resolution.tier === 1 && resolution.scene_ev !== null) {
     sceneEv = resolution.scene_ev;
     if (resolution.assumption) lightAssumptions.push(resolution.assumption);
