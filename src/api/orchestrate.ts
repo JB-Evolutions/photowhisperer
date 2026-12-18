@@ -66,6 +66,13 @@ export const WIDEST_APERTURE_LABEL = "widest your lens allows";
 export const CLARIFICATION_QUESTION =
   "What's the light like — sunny, overcast, shade, indoors, or night?";
 
+// A measured photo the classifier calls the moon still solves at its own
+// metering (see SHOT_TYPE_PRESET); this only tells the user how to ask for
+// moon settings. The result card has no condition chip and the photo is not
+// kept after sending, so the way there is a resend with the Light selector set.
+export const MOON_CHIP_HINT =
+  'Looks like the moon. For moon settings (f/11), send the photo again with Light set to "The moon itself".';
+
 export const HIGHLIGHT_WARNING =
   "Bright light sources in frame (lamps, windows, or signs) will clip before the rest of the scene is exposed. Shoot RAW and expose for the highlights, or bracket.";
 
@@ -122,6 +129,9 @@ type ClassifiedScene = {
   // The model's shot_type, mapped by presetFromShotType. Anything it doesn't
   // map, "moon" included, is null rather than failing the response.
   shot_preset: AperturePreset | null;
+  // The model's shot_type was "moon". Never reaches the solve: it only gates
+  // MOON_CHIP_HINT.
+  shot_type_moon: boolean;
   // Overwritten from resolveSceneEv before solving; never read from the model.
   scene_ev: number | null;
 };
@@ -194,6 +204,7 @@ function validateOkScene(obj: Record<string, unknown>): ClassifiedScene | null {
       subject_exposure_verdict != null ? (subject_exposure_verdict as SubjectExposureVerdict) : null,
     condition: condition != null ? (condition as LightCondition) : null,
     shot_preset: presetFromShotType(shot_type),
+    shot_type_moon: shot_type === "moon",
     scene_ev: null,
   };
 }
@@ -212,6 +223,7 @@ const UNSPECIFIED_SCENE: ClassifiedScene = {
   subject_exposure_verdict: null,
   condition: null,
   shot_preset: null,
+  shot_type_moon: false,
   scene_ev: null,
 };
 
@@ -674,6 +686,9 @@ export async function getSettings(
   } else if (resolution.tier === 1 && resolution.scene_ev !== null) {
     sceneEv = resolution.scene_ev;
     if (resolution.assumption) lightAssumptions.push(resolution.assumption);
+    // Measured, not the moon chip (that took the branch above), and the model
+    // sees the moon: suggest the chip, leave the settings as metered.
+    if (scene.shot_type_moon) lightAssumptions.push(MOON_CHIP_HINT);
   } else if (options.condition) {
     // Stated by the user: taken as-is, no assumption line.
     sceneEv = LIGHT_CONDITION_EV[options.condition];
