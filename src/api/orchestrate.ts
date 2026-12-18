@@ -444,13 +444,36 @@ export function apertureUnverifiedLine(aperture: number): string {
   return `We couldn't confirm your lens opens to ${formatAperture(aperture)}. If it doesn't, use its widest setting and raise ISO to match.`;
 }
 
+// Whether a photo with a measured EV is of the moon itself:
+//   1. the chip: moon_subject says yes; any other chip says no, and stands
+//   2. otherwise the model's condition. Today's prompt never asks for one when
+//      EXIF is present, so this can't fire yet; it is ready for the classifier
+//      change.
+// Text is never read here. "moonrise over the bay" or a bare "moon" can name a
+// landscape as easily as the disc, and on a measured photo that guess would
+// throw away real metering for a black frame. Inferred from text, moon_subject
+// only fills in when there is no measured EV (getSettings, tier 3).
+function moonOnMeasuredPhoto(
+  chip: LightCondition | null,
+  modelCondition: LightCondition | null
+): boolean {
+  if (chip !== null) return chip === "moon_subject";
+  return modelCondition === "moon_subject";
+}
+
 // Where the solve's aperture anchor comes from:
 //   a. the moon_subject light condition → "moon", and nothing else reaches it
 //   b. otherwise the classifier's shot_type, mapped by presetFromShotType
 //   c. neither → no preset; the user's preferred aperture holds
 // lightCondition is the condition whose EV the solve actually runs on. A
-// measured (EXIF) EV has none, so a stated moon_subject never overrides a
-// photo's own metering.
+// measured (EXIF) EV normally has none: a stated condition loses to the
+// photo's own metering. moon_subject from the CHIP is the one exception
+// (getSettings, moonOnMeasuredPhoto); moon_subject read from text does not
+// override a measured EV. When someone picks the moon chip, the EXIF EV is
+// either already about EV 15 (the camera metered the disc) or reads 2–4 stops
+// too dark (a dark-sky meter averaged in the black around it, and its exposure
+// blows the disc out), so overriding it with EV 15 and the moon preset never
+// makes the answer worse.
 function presetFor(
   lightCondition: LightCondition | null,
   classifierPreset: AperturePreset | null
@@ -639,8 +662,16 @@ export async function getSettings(
   let sceneEv: number;
   // The condition sceneEv was read from; null when it was measured.
   let lightCondition: LightCondition | null = null;
+  const moon =
+    resolution.tier === 1 && resolution.scene_ev !== null
+      ? moonOnMeasuredPhoto(options.condition ?? null, scene.condition)
+      : false;
 
-  if (resolution.tier === 1 && resolution.scene_ev !== null) {
+  if (moon) {
+    // See presetFor: the moon chip's EV and preset beat the photo's metering.
+    sceneEv = LIGHT_CONDITION_EV.moon_subject;
+    lightCondition = "moon_subject";
+  } else if (resolution.tier === 1 && resolution.scene_ev !== null) {
     sceneEv = resolution.scene_ev;
     if (resolution.assumption) lightAssumptions.push(resolution.assumption);
   } else if (options.condition) {

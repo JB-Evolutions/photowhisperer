@@ -496,15 +496,40 @@ describe("getSettings", () => {
       expect(solveSpy.mock.calls[0][0].sceneEv).toBe(-2);
     });
 
-    it("a measured EV bypasses the table even when a condition is also stated", async () => {
-      await getSettings("the moon", gear, null, {
+    it("a stated non-moon condition loses to a measured EV, by chip and by text", async () => {
+      await getSettings("a portrait", gear, null, {
+        image: image({ exif: EXIF_EV_9_3 }),
+        condition: "overcast",
+      });
+      await getSettings("a moonlit field", gear, null, { image: image({ exif: EXIF_EV_9_3 }) });
+
+      for (const call of solveSpy.mock.calls) {
+        expect(call[0].sceneEv).toBeCloseTo(9.3, 9);
+        expect(call[1]?.preset).toBeUndefined();
+      }
+      expect(solveSpy.mock.calls[0][0].sceneEv).not.toBe(LIGHT_CONDITION_EV.overcast);
+      expect(solveSpy.mock.calls[1][0].sceneEv).not.toBe(LIGHT_CONDITION_EV.night_moonlit);
+    });
+
+    it("moon_subject from the chip on an EXIF photo overrides the measured EV", async () => {
+      await getSettings("", gear, null, {
         image: image({ exif: EXIF_EV_9_3 }),
         condition: "moon_subject",
       });
 
-      const sceneEv = solveSpy.mock.calls[0][0].sceneEv;
-      expect(sceneEv).toBeCloseTo(9.3, 9);
-      expect(sceneEv).not.toBe(LIGHT_CONDITION_EV.moon_subject);
+      expect(solveSpy.mock.calls[0][0].sceneEv).toBe(LIGHT_CONDITION_EV.moon_subject);
+      expect(solveSpy.mock.calls[0][1]?.preset).toBe("moon");
+    });
+
+    it("moon_subject read from text on an EXIF photo does not: the measured EV stands", async () => {
+      await getSettings("the moon", gear, null, { image: image({ exif: EXIF_EV_9_3 }) });
+      await getSettings("moonrise over the bay", gear, null, { image: image({ exif: EXIF_EV_9_3 }) });
+
+      expect(solveSpy).toHaveBeenCalledTimes(2);
+      for (const call of solveSpy.mock.calls) {
+        expect(call[0].sceneEv).toBeCloseTo(9.3, 9);
+        expect(call[1]?.preset).toBeUndefined();
+      }
     });
   });
 
@@ -861,6 +886,97 @@ describe("anchored solve: aperture and ISO are anchors, shutter follows", () => 
     expect(solveSpy.mock.calls[0][1]?.preset).toBe("moon");
     expect(result.status === "ok" && result.aperture).toBe("f/11");
     expect(result.status === "ok" && result.shortfallStops).toBe(0);
+  });
+
+  // A library photo keeps its EXIF; a live capture loses it. The moon chip has
+  // to reach the same preset either way. Text that mentions the moon does not
+  // override a measured EV: it only fills in when nothing was measured.
+  describe("library photo of the moon, with EXIF", () => {
+    // A dark-sky meter's reading of a moon shot: 600mm-ish exposure that
+    // resolves to about EV 11, four stops brighter than the moon needs.
+    const MOON_EXIF = { fNumber: 5.6, exposureTimeS: 1 / 60, iso: 100, exposureBiasEv: 0 };
+    const exifPhoto = (): ImageInput => ({
+      jpegBase64: "/9j/4AAQ",
+      exif: MOON_EXIF,
+      rawExifFlags: { hdrSuspect: false },
+      histogram: { shadowClipPct: 0, highlightClipPct: 0 },
+    });
+
+    it("moon chip → f/11 at EV 15, not the default f/4 at the metered EV", async () => {
+      mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50 }));
+
+      const result = await getSettings("", PRIME_GEAR, null, {
+        image: exifPhoto(),
+        condition: "moon_subject",
+      });
+
+      expect(result.status === "ok" && result.aperture).toBe("f/11");
+      expect(solveSpy.mock.calls[0][0].sceneEv).toBe(LIGHT_CONDITION_EV.moon_subject);
+      expect(solveSpy.mock.calls[0][1]?.preset).toBe("moon");
+    });
+
+    // "moonrise" maps to moon_subject in text inference, but the phrase names
+    // a landscape as often as the disc. On a measured photo the metering wins.
+    it('"moonrise over the bay" on an EXIF photo → the measured EV, no moon preset', async () => {
+      mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50 }));
+
+      const result = await getSettings("moonrise over the bay", PRIME_GEAR, null, { image: exifPhoto() });
+
+      expect(solveSpy.mock.calls[0][0].sceneEv).toBeCloseTo(Math.log2(5.6 ** 2 * 60), 9);
+      expect(solveSpy.mock.calls[0][1]?.preset).toBeUndefined();
+      expect(result.status === "ok" && result.aperture).not.toBe("f/11");
+      expect(result.status === "ok" && result.assumptions.some((a) => a.startsWith("Light read as"))).toBe(false);
+    });
+
+    it('bare "moon" text on an EXIF photo → the measured EV, no moon preset', async () => {
+      mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50 }));
+
+      await getSettings("moon", PRIME_GEAR, null, { image: exifPhoto() });
+
+      expect(solveSpy.mock.calls[0][0].sceneEv).toBeCloseTo(Math.log2(5.6 ** 2 * 60), 9);
+      expect(solveSpy.mock.calls[0][1]?.preset).toBeUndefined();
+    });
+
+    // Unchanged: with nothing measured, text is how the moon is named at all.
+    it("moon from text with no EXIF still gets EV 15 and the moon preset", async () => {
+      mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50 }));
+
+      const textOnly = await getSettings("shooting the moon", PRIME_GEAR);
+      const noExifPhoto = await getSettings("shooting the moon", PRIME_GEAR, null, {
+        image: { ...exifPhoto(), exif: null },
+      });
+
+      expect(solveSpy).toHaveBeenCalledTimes(2);
+      for (const call of solveSpy.mock.calls) {
+        expect(call[0].sceneEv).toBe(LIGHT_CONDITION_EV.moon_subject);
+        expect(call[1]?.preset).toBe("moon");
+      }
+      expect(textOnly.status === "ok" && textOnly.aperture).toBe("f/11");
+      expect(noExifPhoto.status === "ok" && noExifPhoto.aperture).toBe("f/11");
+    });
+
+    // Today's prompt tells the model not to return a condition when EXIF is
+    // present, so this cannot fire yet. It is here for the classifier change
+    // that will let the model name the moon on a library photo.
+    it("model-returned moon_subject on an EXIF photo → EV 15 and the moon preset", async () => {
+      mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50, condition: "moon_subject" }));
+
+      const result = await getSettings("", PRIME_GEAR, null, { image: exifPhoto() });
+
+      expect(solveSpy.mock.calls[0][0].sceneEv).toBe(LIGHT_CONDITION_EV.moon_subject);
+      expect(solveSpy.mock.calls[0][1]?.preset).toBe("moon");
+      expect(result.status === "ok" && result.aperture).toBe("f/11");
+    });
+
+    it("a model-returned non-moon condition on an EXIF photo still loses to the measured EV", async () => {
+      mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50, condition: "overcast" }));
+
+      await getSettings("", PRIME_GEAR, null, { image: exifPhoto() });
+
+      expect(solveSpy.mock.calls[0][0].sceneEv).not.toBe(LIGHT_CONDITION_EV.overcast);
+      expect(solveSpy.mock.calls[0][0].sceneEv).toBeCloseTo(Math.log2(5.6 ** 2 * 60), 9);
+      expect(solveSpy.mock.calls[0][1]?.preset).toBeUndefined();
+    });
   });
 
   it('classifier says "moon" with condition night_moonlit → the preset is ignored', async () => {
