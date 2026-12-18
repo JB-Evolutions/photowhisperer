@@ -33,6 +33,7 @@ import {
   HIGHLIGHT_WARNING,
   WIDEST_APERTURE_LABEL,
   apertureUnverifiedLine,
+  MOON_CHIP_HINT,
 } from "../orchestrate";
 import type { GearProfile, ImageInput } from "../types";
 import { HDR_ASSUMPTION, SCENE_CLASS_ASSUMPTION } from "../../lib/exposure/ev";
@@ -976,6 +977,127 @@ describe("anchored solve: aperture and ISO are anchors, shutter follows", () => 
       expect(solveSpy.mock.calls[0][0].sceneEv).not.toBe(LIGHT_CONDITION_EV.overcast);
       expect(solveSpy.mock.calls[0][0].sceneEv).toBeCloseTo(Math.log2(5.6 ** 2 * 60), 9);
       expect(solveSpy.mock.calls[0][1]?.preset).toBeUndefined();
+    });
+
+    // shot_type "moon" never changes a measured photo's settings; it only adds
+    // a line pointing at the moon chip.
+    describe("moon chip hint", () => {
+      // Captured from getSettings on the code before the hint existed, for the
+      // same requests as below. The hint must be the only difference.
+      const STAB_LINE = 'Stabilisation of "50mm f/1.8" unknown — assumed none for the shutter floor.';
+      const FLOOR = "1/80 as a safe handheld minimum, faster than the 1/50 your 50mm setup could just about hold";
+      const BEFORE_PRIME = {
+        status: "ok",
+        iso: 100,
+        aperture: "f/4",
+        shutter_speed: "1/125",
+        white_balance: "daylight",
+        color_temperature: "5500K",
+        assumptions: [STAB_LINE],
+        warnings: [],
+        scene_summary: "A portrait.",
+        floorExplain: FLOOR,
+        shortfallStops: 0,
+      };
+      const BEFORE_NO_PROFILE = {
+        ...BEFORE_PRIME,
+        assumptions: [
+          "Assumed 50mm (focal length not specified).",
+          "No lens in your camera profile.",
+          "Assumed a full-frame sensor (crop factor not set in your camera profile).",
+          apertureUnverifiedLine(4),
+        ],
+      };
+
+      function withoutHint<T>(result: T): T {
+        const r = result as T & { assumptions?: string[] };
+        return r.assumptions
+          ? { ...r, assumptions: r.assumptions.filter((a) => a !== MOON_CHIP_HINT) }
+          : r;
+      }
+
+      it("EXIF + shot_type moon + no chip → the hint, and otherwise the settings from before", async () => {
+        mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50, shot_type: "moon" }));
+        const prime = await getSettings("", PRIME_GEAR, null, { image: exifPhoto() });
+
+        mockCreate.mockResolvedValue(okScene({ shot_type: "moon" }));
+        const noProfile = await getSettings("", null, null, { image: exifPhoto() });
+
+        for (const result of [prime, noProfile]) {
+          expect(result.status === "ok" && result.assumptions.filter((a) => a === MOON_CHIP_HINT)).toEqual([
+            MOON_CHIP_HINT,
+          ]);
+        }
+        expect(withoutHint(prime)).toEqual(BEFORE_PRIME);
+        // Same channel as the unverified-aperture line: both sit in assumptions.
+        expect(withoutHint(noProfile)).toEqual(BEFORE_NO_PROFILE);
+        for (const call of solveSpy.mock.calls) {
+          expect(call[0].sceneEv).toBeCloseTo(Math.log2(5.6 ** 2 * 60), 9);
+          expect(call[1]?.preset).toBeUndefined();
+        }
+      });
+
+      it("a non-moon chip does not stand in for the moon chip: the hint still shows", async () => {
+        mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50, shot_type: "moon" }));
+
+        const result = await getSettings("", PRIME_GEAR, null, {
+          image: exifPhoto(),
+          condition: "night_moonlit",
+        });
+
+        expect(result.status === "ok" && result.assumptions).toContain(MOON_CHIP_HINT);
+        expect(withoutHint(result)).toEqual(BEFORE_PRIME);
+      });
+
+      it("EXIF + shot_type moon + moon chip → no hint, the f/11 moon preset", async () => {
+        mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50, shot_type: "moon" }));
+
+        const result = await getSettings("", PRIME_GEAR, null, {
+          image: exifPhoto(),
+          condition: "moon_subject",
+        });
+
+        expect(result.status).toBe("ok");
+        expect(result.status === "ok" && result.assumptions).not.toContain(MOON_CHIP_HINT);
+        expect(result.status === "ok" && result.aperture).toBe("f/11");
+        expect(solveSpy.mock.calls[0][0].sceneEv).toBe(LIGHT_CONDITION_EV.moon_subject);
+        expect(solveSpy.mock.calls[0][1]?.preset).toBe("moon");
+      });
+
+      it.each([["portrait"], ["landscape"], ["macro"], ["sunstar"], ["deep_sky"], ["general"], ["Moon"], [undefined]])(
+        "EXIF + shot_type %j → no hint",
+        async (shotType) => {
+          mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50, shot_type: shotType }));
+
+          const result = await getSettings("", PRIME_GEAR, null, { image: exifPhoto() });
+
+          expect(result.status).toBe("ok");
+          expect(result.status === "ok" && result.assumptions).not.toContain(MOON_CHIP_HINT);
+        }
+      );
+
+      it("no EXIF + shot_type moon → no hint; the condition path already gives the moon preset", async () => {
+        mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50, shot_type: "moon" }));
+
+        const fromText = await getSettings("shooting the moon", PRIME_GEAR, null, {
+          image: { ...exifPhoto(), exif: null },
+        });
+
+        expect(fromText.status).toBe("ok");
+        expect(fromText.status === "ok" && fromText.assumptions).not.toContain(MOON_CHIP_HINT);
+        expect(fromText.status === "ok" && fromText.aperture).toBe("f/11");
+
+        // Tier 2, the model's own condition: still no hint.
+        mockCreate.mockResolvedValue(
+          okScene({ focal_length_mm: 50, shot_type: "moon", condition: "night_moonlit" })
+        );
+        const fromModel = await getSettings("", PRIME_GEAR, null, {
+          image: { ...exifPhoto(), exif: null },
+        });
+
+        expect(fromModel.status).toBe("ok");
+        expect(fromModel.status === "ok" && fromModel.assumptions).not.toContain(MOON_CHIP_HINT);
+      });
     });
   });
 
