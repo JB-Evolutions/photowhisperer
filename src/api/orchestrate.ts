@@ -687,8 +687,14 @@ export async function getSettings(
     sceneEv = resolution.scene_ev;
     if (resolution.assumption) lightAssumptions.push(resolution.assumption);
     // Measured, not the moon chip (that took the branch above), and the model
-    // sees the moon: suggest the chip, leave the settings as metered.
-    if (scene.shot_type_moon) lightAssumptions.push(MOON_CHIP_HINT);
+    // sees the moon: suggest the chip, leave the settings as metered. Not when
+    // the user picked Moonlight: a photo they call moonlit that the model calls
+    // the moon is the mislabel case (a moonlit landscape), and the hint would
+    // steer them to resubmit as "The moon itself" and get a black frame. Their
+    // explicit choice wins. Every other chip keeps the hint.
+    if (scene.shot_type_moon && options.condition !== "night_moonlit") {
+      lightAssumptions.push(MOON_CHIP_HINT);
+    }
   } else if (options.condition) {
     // Stated by the user: taken as-is, no assumption line.
     sceneEv = LIGHT_CONDITION_EV[options.condition];

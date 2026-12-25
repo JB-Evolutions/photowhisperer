@@ -1037,12 +1037,29 @@ describe("anchored solve: aperture and ISO are anchors, shutter follows", () => 
         }
       });
 
-      it("a non-moon chip does not stand in for the moon chip: the hint still shows", async () => {
+      // Moonlight on a photo the model calls the moon is the mislabel case: the
+      // hint would steer a moonlit landscape to "The moon itself" and a black
+      // frame. The user's chip wins.
+      it("EXIF + shot_type moon + Moonlight chip → no hint, and the settings from before", async () => {
         mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50, shot_type: "moon" }));
 
         const result = await getSettings("", PRIME_GEAR, null, {
           image: exifPhoto(),
           condition: "night_moonlit",
+        });
+
+        expect(result.status === "ok" && result.assumptions).not.toContain(MOON_CHIP_HINT);
+        expect(result).toEqual(BEFORE_PRIME);
+        expect(solveSpy.mock.calls[0][0].sceneEv).toBeCloseTo(Math.log2(5.6 ** 2 * 60), 9);
+        expect(solveSpy.mock.calls[0][1]?.preset).toBeUndefined();
+      });
+
+      it("EXIF + shot_type moon + Direct sun chip → the hint still shows", async () => {
+        mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50, shot_type: "moon" }));
+
+        const result = await getSettings("", PRIME_GEAR, null, {
+          image: exifPhoto(),
+          condition: "direct_sun",
         });
 
         expect(result.status === "ok" && result.assumptions).toContain(MOON_CHIP_HINT);
