@@ -61,8 +61,9 @@ export default function AppShell({
   // Condition selector: session-scoped, never mandatory.
   const [condition, setCondition] = useState<LightCondition | null>(null);
   const [intent, setIntent] = useState<BrightnessIntent>(DEFAULT_INTENT);
-  // Words the shortfall line; unknown until the profile loads (or if it fails).
-  const [isoMode, setIsoMode] = useState<BodyProfile["isoMode"] | null>(null);
+  // Words the shortfall line and limits the ISO nudge; unknown until the
+  // profile loads (or if it fails).
+  const [body, setBody] = useState<BodyProfile | null>(null);
 
   // Mirrors SessionView's in-flight flag so the controls above the composer
   // dim while a request runs. SessionView already ignores a send() during
@@ -145,11 +146,13 @@ export default function AppShell({
     let cancelled = false;
     fetch("/api/camera-profile")
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { structured?: { isoMode?: BodyProfile["isoMode"] } | null } | null) => {
-        if (!cancelled) setIsoMode(data?.structured?.isoMode ?? null);
+      .then((data: { structured?: Omit<BodyProfile, "label"> | null } | null) => {
+        // The structured half carries no label, and nothing here shows one.
+        if (!cancelled) setBody(data?.structured ? { label: "", ...data.structured } : null);
       })
       .catch(() => {
-        // Non-fatal: the shortfall line falls back to "Even at ISO …".
+        // Non-fatal: the shortfall line falls back to "Even at ISO …"
+        // and the ISO nudge to the default limits.
       });
     return () => { cancelled = true; };
   }, []);
@@ -311,7 +314,7 @@ export default function AppShell({
                   onPendingChange={setIsSending}
                   condition={condition}
                   intent={intent}
-                  isoMode={isoMode}
+                  body={body}
                   onConditionChosen={setCondition}
                   onTryAnotherPhoto={() => composerRef.current?.openPhotoPicker()}
                 />

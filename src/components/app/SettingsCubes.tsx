@@ -1,8 +1,10 @@
 "use client";
 
 import { WIDEST_APERTURE_COPY } from "@/components/app/photoAttachment";
+import { NUDGE_STOPS, nudgeBlockedReason, nudgedIso, type NudgeStops } from "@/components/app/isoNudge";
 import { useState, useEffect, type ReactNode, type KeyboardEvent } from "react";
 import { useToastContext, copyToClipboard } from "@/components/app/useToast";
+import type { BodyProfile } from "@/lib/contract/types";
 import { formatWhiteBalanceEnum, formatWbCopyValue } from "@/lib/settings";
 
 // Every cube shares this min-height so the ISO cube's extra nudge-control
@@ -21,22 +23,6 @@ const cubeClass = [
 const labelClass = "text-[11px] font-body font-medium uppercase tracking-widest text-text-muted";
 const hintClass  = "text-[13px] font-body leading-[1.5] text-text-muted";
 
-// Full-stop ISO grid for the ±1 stop nudge below. Local to this client
-// component so the bundle doesn't pull in calculator internals.
-const STANDARD_ISOS = [100, 200, 400, 800, 1600, 3200, 6400, 12800];
-
-export const NUDGE_STOPS = [-1, 0, 1] as const;
-export type NudgeStops = (typeof NUDGE_STOPS)[number];
-
-// Local, network-free ±1 stop brightness nudge, applied to ISO only.
-// STANDARD_ISOS is a full-stop grid and nudgeStops is a whole stop, so this
-// is exact index arithmetic — no rounding, no geometric midpoint needed.
-export function nudgedIso(baseIso: number, nudgeStops: NudgeStops): number {
-  const i = STANDARD_ISOS.indexOf(baseIso);
-  if (i === -1) return baseIso;
-  return STANDARD_ISOS[Math.min(Math.max(i + nudgeStops, 0), STANDARD_ISOS.length - 1)];
-}
-
 function nudgeLabel(nudgeStops: NudgeStops): string {
   if (nudgeStops === 0) return "metered";
   const sign = nudgeStops > 0 ? "+" : "-";
@@ -46,8 +32,9 @@ function nudgeLabel(nudgeStops: NudgeStops): string {
 const nudgeBtnClass = [
   "flex h-11 w-11 items-center justify-center rounded-md text-text-muted",
   "transition-colors duration-150",
-  "hover:bg-surface-2 hover:text-text",
-  "disabled:opacity-30 disabled:pointer-events-none",
+  "enabled:hover:bg-surface-2 enabled:hover:text-text",
+  // Still takes pointer events, so its title can say why it is disabled.
+  "disabled:opacity-30 disabled:cursor-not-allowed",
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-accent)]",
 ].join(" ");
 
@@ -127,6 +114,8 @@ interface SettingsCubesProps {
   shutter_speed: string;
   white_balance: string;
   color_temperature: string | null;
+  // Sets the nudge's ISO limits. null when the profile is missing or not loaded.
+  body: BodyProfile | null;
   nudgeStops: NudgeStops;
   onNudgeStopsChange: (next: NudgeStops) => void;
 }
@@ -137,6 +126,7 @@ export default function SettingsCubes({
   shutter_speed,
   white_balance,
   color_temperature,
+  body,
   nudgeStops,
   onNudgeStopsChange,
 }: SettingsCubesProps) {
@@ -163,15 +153,12 @@ export default function SettingsCubes({
   const wbLabel     = formatWhiteBalanceEnum(white_balance);
   const wbCopyValue = formatWbCopyValue(color_temperature, wbLabel);
 
-  const adjustedIso = nudgedIso(iso, nudgeStops);
+  const adjustedIso = nudgedIso(iso, nudgeStops) ?? iso;
   const isoAdjusted = nudgeStops !== 0;
-  const baseIndex = STANDARD_ISOS.indexOf(iso);
-  const gridKnown = baseIndex !== -1;
-  const minusDisabled = !gridKnown || nudgeStops <= NUDGE_STOPS[0] || baseIndex + nudgeStops <= 0;
-  const plusDisabled =
-    !gridKnown ||
-    nudgeStops >= NUDGE_STOPS[NUDGE_STOPS.length - 1] ||
-    baseIndex + nudgeStops >= STANDARD_ISOS.length - 1;
+  const minusBlocked = nudgeBlockedReason(iso, nudgeStops, -1, body);
+  const plusBlocked = nudgeBlockedReason(iso, nudgeStops, 1, body);
+  // Both directions share one line; a locked ISO blocks both for one reason.
+  const blockedCaption = [...new Set([minusBlocked, plusBlocked])].filter(Boolean).join(" · ");
 
   function stepNudge(delta: 1 | -1) {
     const idx = NUDGE_STOPS.indexOf(nudgeStops);
@@ -189,10 +176,10 @@ export default function SettingsCubes({
   // (the copy button or either nudge button) — keydown bubbles up to this
   // wrapper from whichever child currently has focus.
   function handleIsoWrapperKeyDown(e: KeyboardEvent<HTMLDivElement>) {
-    if (e.key === "ArrowRight" && !plusDisabled) {
+    if (e.key === "ArrowRight" && plusBlocked === null) {
       e.preventDefault();
       stepNudge(1);
-    } else if (e.key === "ArrowLeft" && !minusDisabled) {
+    } else if (e.key === "ArrowLeft" && minusBlocked === null) {
       e.preventDefault();
       stepNudge(-1);
     }
@@ -250,8 +237,9 @@ export default function SettingsCubes({
         <div className="flex items-center justify-center gap-2 opacity-100 transition-opacity duration-150 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
           <button
             type="button"
-            aria-label="one stop darker"
-            disabled={minusDisabled}
+            aria-label={minusBlocked ?? "one stop darker"}
+            title={minusBlocked ?? undefined}
+            disabled={minusBlocked !== null}
             onClick={() => stepNudge(-1)}
             className={nudgeBtnClass}
           >
@@ -260,8 +248,9 @@ export default function SettingsCubes({
           <span className={nudgeLabelClass}>{nudgeLabel(nudgeStops)}</span>
           <button
             type="button"
-            aria-label="one stop brighter"
-            disabled={plusDisabled}
+            aria-label={plusBlocked ?? "one stop brighter"}
+            title={plusBlocked ?? undefined}
+            disabled={plusBlocked !== null}
             onClick={() => stepNudge(1)}
             className={nudgeBtnClass}
           >
@@ -269,6 +258,13 @@ export default function SettingsCubes({
           </button>
         </div>
       </div>
+
+      {/* Why a nudge direction is disabled, visible without hover. Its own grid
+          row directly under the ISO cube: wide enough for one line, and always
+          rendered at one line's height so nothing moves when it fills. */}
+      <p className={`${hintClass} col-span-full row-start-2 -mt-1.5 h-[1.5em] truncate px-1`}>
+        {blockedCaption}
+      </p>
 
       {/* Aperture: "f/" slightly smaller + number large */}
       {aperture === null ? (
