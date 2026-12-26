@@ -1328,6 +1328,84 @@ describe("anchored solve: aperture and ISO are anchors, shutter follows", () => 
       expect(starLine(result)).toEqual([]);
     });
 
+    describe("support not stated → tripod assumed", () => {
+      const TRIPOD_LINE = "Assumed a tripod. Handheld won't work for the night sky.";
+      const HANDHELD_LINE = "Assumed handheld (support not specified).";
+      // What the prompt asks for when nobody mentions support: the handheld
+      // default, with "support" listed in defaulted.
+      const UNSTATED = { support: "handheld", defaulted: ["motion", "support"] };
+
+      it('bare "milky way" → same settings as "milky way on a tripod", plus the assumption line', async () => {
+        for (const gear of [WIDE_24, PRIME_GEAR, null]) {
+          mockCreate.mockResolvedValue(skyScene({ ...UNSTATED }));
+          const bare = await getSettings("milky way", gear);
+          mockCreate.mockResolvedValue(skyScene({ support: "tripod", defaulted: ["motion"] }));
+          const stated = await getSettings("milky way on a tripod", gear);
+
+          expect(bare.status).toBe("ok");
+          expect(stated.status).toBe("ok");
+          if (bare.status !== "ok" || stated.status !== "ok") return;
+          expect([bare.aperture, bare.shutter_speed, bare.iso, bare.shortfallStops]).toEqual([
+            stated.aperture, stated.shutter_speed, stated.iso, stated.shortfallStops,
+          ]);
+          // The new line is the only difference between the two answers.
+          expect(bare.assumptions.filter((a) => a !== TRIPOD_LINE)).toEqual(stated.assumptions);
+          expect(bare.assumptions.filter((a) => a === TRIPOD_LINE)).toHaveLength(1);
+          expect(bare.assumptions).not.toContain(HANDHELD_LINE);
+        }
+      });
+
+      it('"milky way handheld" → stays handheld, keeps the shortfall message, no tripod line', async () => {
+        mockCreate.mockResolvedValue(
+          skyScene({ focal_length_mm: 24, support: "handheld", defaulted: ["motion", "white_balance"] })
+        );
+
+        const result = await getSettings("milky way handheld", WIDE_24);
+
+        expect(result.status === "ok" && result.shutter_speed).toBe("1/80");
+        expect(result.status === "ok" && result.assumptions.some((a) => a.includes("stops underexposed"))).toBe(true);
+        expect(result.status === "ok" && result.assumptions).not.toContain(TRIPOD_LINE);
+      });
+
+      it('support handheld with "support" missing from defaulted reads as stated → stays handheld', async () => {
+        // Pins the cost of the model forgetting to list it: a bare "milky way"
+        // then gets the handheld answer.
+        mockCreate.mockResolvedValue(skyScene({ focal_length_mm: 24, support: "handheld", defaulted: [] }));
+
+        const result = await getSettings("milky way", WIDE_24);
+
+        expect(solveSpy.mock.calls[0][0].support).toBe("handheld");
+        expect(result.status === "ok" && result.shutter_speed).toBe("1/80");
+        expect(result.status === "ok" && result.assumptions).not.toContain(TRIPOD_LINE);
+      });
+
+      it("stated tripod → no assumption line about support", async () => {
+        mockCreate.mockResolvedValue(skyScene({ focal_length_mm: 24, defaulted: ["motion"] }));
+
+        const result = await getSettings("milky way on a tripod", WIDE_24);
+
+        expect(result.status === "ok" && result.shutter_speed).toBe('20"');
+        expect(result.status === "ok" && result.assumptions).not.toContain(TRIPOD_LINE);
+        expect(result.status === "ok" && result.assumptions).not.toContain(HANDHELD_LINE);
+      });
+
+      it.each([
+        ["the moon", "moon_subject", null, "f/11", "1/320", 100],
+        // The model may label a moon shot deep_sky; the moon still wins.
+        ["the moon, labelled deep_sky", "moon_subject", "deep_sky", "f/11", "1/320", 100],
+        ["a landscape", "golden_hour", "landscape", "f/8", "1/80", 250],
+      ] as const)("%s with support not stated → still handheld", async (text, condition, shotType, aperture, shutter, iso) => {
+        mockCreate.mockResolvedValue(okScene({ focal_length_mm: 50, shot_type: shotType, ...UNSTATED }));
+
+        const result = await getSettings(text, PRIME_GEAR, null, { condition });
+
+        expect(solveSpy.mock.calls[0][0].support).toBe("handheld");
+        expect(result).toMatchObject({ status: "ok", aperture, shutter_speed: shutter, iso });
+        expect(result.status === "ok" && result.assumptions).toContain(HANDHELD_LINE);
+        expect(result.status === "ok" && result.assumptions).not.toContain(TRIPOD_LINE);
+      });
+    });
+
     it("the moon still wins: moon chip and moon text keep f/11 at EV 15", async () => {
       mockCreate.mockResolvedValue(skyScene({ focal_length_mm: 50 }));
       const chip = await getSettings("stars", PRIME_GEAR, null, { condition: "moon_subject" });

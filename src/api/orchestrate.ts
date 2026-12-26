@@ -442,6 +442,8 @@ const DEFAULTED_ASSUMPTION_TEXT: Record<string, string> = {
   white_balance: "Assumed auto white balance (lighting colour not specified).",
 };
 
+const DEEP_SKY_TRIPOD_ASSUMPTION = "Assumed a tripod. Handheld won't work for the night sky.";
+
 function shortfallLine(
   stops: number,
   body: BodyProfile,
@@ -529,6 +531,10 @@ function solveAndFormat(args: {
     deepSky ? DEEP_SKY_ASSUMED_FOCAL_FF_MM : undefined
   );
   const cropFactor = body.cropFactor ?? 1;
+  // The classifier returns "handheld" both when it was stated and when nothing
+  // was; only the second lists "support" in defaulted. Stated handheld stands.
+  const assumeTripod = deepSky && scene.defaulted.includes("support");
+  const support: Support = assumeTripod ? "tripod" : scene.support;
 
   // Intent is applied once, inside the solve (anchored.ts, step a): sceneEv
   // goes in untouched and nothing here or in rounding shifts it again.
@@ -540,7 +546,7 @@ function solveAndFormat(args: {
       body,
       lens,
       motion: scene.motion,
-      support: scene.support,
+      support,
     },
     {
       style: resolveShootingStyle(gear, body),
@@ -555,7 +561,10 @@ function solveAndFormat(args: {
 
   const assumptions: string[] = [...lightAssumptions];
   for (const field of scene.defaulted) {
-    const text = DEFAULTED_ASSUMPTION_TEXT[field];
+    const text =
+      field === "support" && assumeTripod
+        ? DEEP_SKY_TRIPOD_ASSUMPTION
+        : DEFAULTED_ASSUMPTION_TEXT[field];
     if (text) assumptions.push(text);
   }
   assumptions.push(...lensNotes.map((note) => lensNoteText(note, rounded.aperture === null)));
@@ -565,7 +574,7 @@ function solveAndFormat(args: {
   if (body.cropFactor === null) {
     assumptions.push("Assumed a full-frame sensor (crop factor not set in your camera profile).");
   }
-  if (scene.support === "handheld" && lens !== UNKNOWN_LENS && lens.stabilised === null && !body.ibisStops) {
+  if (support === "handheld" && lens !== UNKNOWN_LENS && lens.stabilised === null && !body.ibisStops) {
     assumptions.push(`Stabilisation of "${lens.label}" unknown — assumed none for the shutter floor.`);
   }
 
