@@ -34,6 +34,8 @@ import {
   WIDEST_APERTURE_LABEL,
   apertureUnverifiedLine,
   MOON_CHIP_HINT,
+  DEEP_SKY_LIGHT_LINE,
+  focalUnverifiedLine,
 } from "../orchestrate";
 import type { GearProfile, ImageInput } from "../types";
 import { HDR_ASSUMPTION, SCENE_CLASS_ASSUMPTION } from "../../lib/exposure/ev";
@@ -1215,6 +1217,126 @@ describe("anchored solve: aperture and ISO are anchors, shutter follows", () => 
       expect(result.assumptions).toContain(`No lens in your camera profile — aperture shown as the ${WIDEST_APERTURE_LABEL}.`);
       expect(result.assumptions.some((a) => a.startsWith("We couldn't confirm"))).toBe(false);
     }
+  });
+
+  describe("deep_sky: EV -7 and the 500-rule shutter limit", () => {
+    const WIDE_24: GearProfile = { body: AUTO_BODY, lenses: [parseLensString("Sigma 24mm f/1.4")] };
+    const skyScene = (over: Record<string, unknown> = {}) =>
+      okScene({ shot_type: "deep_sky", support: "tripod", ...over });
+    const starLine = (r: Awaited<ReturnType<typeof getSettings>>) =>
+      r.status === "ok" ? r.assumptions.filter((a) => a.startsWith("Shutter capped at")) : [];
+
+    it.each([
+      [14, 1, '30"', "Shutter capped at 30s (camera limit; the 500 rule allows 35s at 14mm) — stars may look slightly elongated at 100% on high-res sensors."],
+      [24, 1, '20"', "Shutter capped at 20s (500 rule, 24mm) — stars may look slightly elongated at 100% on high-res sensors."],
+      [24, 1.5, '13"', "Shutter capped at 13s (500 rule, 24mm on a 1.5× crop body) — stars may look slightly elongated at 100% on high-res sensors."],
+      [50, 1, '10"', "Shutter capped at 10s (500 rule, 50mm) — stars may look slightly elongated at 100% on high-res sensors."],
+    ])("%dmm stated, %d× crop, tripod → %s and the cap line", async (focal, cropFactor, shutter, line) => {
+      mockCreate.mockResolvedValue(skyScene({ focal_length_mm: focal }));
+      const gear: GearProfile = {
+        body: { ...AUTO_BODY, cropFactor },
+        lenses: [parseLensString("Zoom 14-50mm f/2.8")],
+      };
+
+      const result = await getSettings("the milky way on a tripod", gear);
+
+      expect(result.status === "ok" && result.aperture).toBe("f/2.8");
+      expect(result.status === "ok" && result.shutter_speed).toBe(shutter);
+      expect(starLine(result)).toEqual([line]);
+      expect(result.status === "ok" && result.assumptions.some((a) => a.includes("unverified"))).toBe(false);
+    });
+
+    it("unknown focal length, no lens → 24mm equivalent, 20s, plus the unverified line", async () => {
+      mockCreate.mockResolvedValue(skyScene());
+
+      const result = await getSettings("the milky way on a tripod");
+
+      expect(result.status).toBe("ok");
+      if (result.status === "ok") {
+        expect(result.shutter_speed).toBe('20"');
+        expect(result.assumptions).toContain(focalUnverifiedLine(24));
+        expect(focalUnverifiedLine(24)).toContain("unverified");
+        expect(result.assumptions).toContain("Assumed 24mm (focal length not specified).");
+      }
+    });
+
+    it("unknown focal length on a crop body → still 24mm equivalent and 20s", async () => {
+      mockCreate.mockResolvedValue(skyScene());
+
+      const result = await getSettings("the milky way on a tripod", { body: { ...AUTO_BODY, cropFactor: 1.5 }, lenses: [] });
+
+      expect(result.status === "ok" && result.shutter_speed).toBe('20"');
+      expect(result.status === "ok" && result.assumptions).toContain(focalUnverifiedLine(24));
+    });
+
+    it("unknown focal length with a 50mm prime saved → the prime's own 10s, not 24mm's 20s", async () => {
+      mockCreate.mockResolvedValue(skyScene());
+
+      const result = await getSettings("the milky way on a tripod", PRIME_GEAR);
+
+      expect(result.status === "ok" && result.shutter_speed).toBe('10"');
+      expect(result.status === "ok" && result.assumptions).toContain(focalUnverifiedLine(50));
+    });
+
+    it("35mm f/2.8 at the 6400 ceiling → 13s, ISO 6400, shortfall reported", async () => {
+      mockCreate.mockResolvedValue(skyScene({ focal_length_mm: 35 }));
+
+      const result = await getSettings("the milky way on a tripod", {
+        body: AUTO_BODY, lenses: [parseLensString("Sony 35mm f/2.8")],
+      });
+
+      expect(result).toMatchObject({ status: "ok", aperture: "f/2.8", shutter_speed: '13"', iso: 6400, shortfallStops: 0.3 });
+      expect(result.status === "ok" && result.assumptions.some((a) => a.startsWith("Still 0.3 stops underexposed"))).toBe(true);
+    });
+
+    it("says what light it solved for, never the ambient light it replaced", async () => {
+      mockCreate.mockResolvedValue(skyScene({ focal_length_mm: 24 }));
+
+      for (const condition of [null, "night_no_street"] as const) {
+        const result = await getSettings("the milky way on a tripod", WIDE_24, null, { condition });
+        expect(result.status === "ok" && result.assumptions).toContain(DEEP_SKY_LIGHT_LINE);
+        expect(result.status === "ok" && result.assumptions.some((a) => a.startsWith("Light read as"))).toBe(false);
+      }
+    });
+
+    it("doesn't ask what the light is like when the sky is the subject", async () => {
+      mockCreate.mockResolvedValue(skyScene({ focal_length_mm: 24 }));
+      const result = await getSettings("orion nebula on a tripod", WIDE_24);
+      expect(result.status).toBe("ok");
+    });
+
+    it("a photo with a measured EV keeps it", async () => {
+      mockCreate.mockResolvedValue(skyScene({ focal_length_mm: 24 }));
+
+      // f/2.8, 1/60, ISO 3200: EV 3.9, a lit skyline rather than a dark sky.
+      const result = await getSettings("", WIDE_24, null, {
+        image: image({ exif: { fNumber: 2.8, exposureTimeS: 1 / 60, iso: 3200, exposureBiasEv: 0 } }),
+      });
+
+      expect(solveSpy.mock.calls[0][1]?.sceneEvMeasured).toBe(true);
+      expect(result.status === "ok" && result.iso).toBe(100);
+      expect(result.status === "ok" && result.assumptions).not.toContain(DEEP_SKY_LIGHT_LINE);
+      // f/1.4 at EV 3.9 is about 1/8, far from the limit, so there is no cap to mention.
+      expect(starLine(result)).toEqual([]);
+    });
+
+    it("handheld → handheld floor, and no cap line because the 500 rule set nothing", async () => {
+      mockCreate.mockResolvedValue(skyScene({ focal_length_mm: 24, support: "handheld" }));
+      const result = await getSettings("the milky way", WIDE_24);
+      expect(result.status === "ok" && result.shutter_speed).toBe("1/80");
+      expect(result.status === "ok" && result.shortfallStops).toBeGreaterThan(5);
+      expect(starLine(result)).toEqual([]);
+    });
+
+    it("the moon still wins: moon chip and moon text keep f/11 at EV 15", async () => {
+      mockCreate.mockResolvedValue(skyScene({ focal_length_mm: 50 }));
+      const chip = await getSettings("stars", PRIME_GEAR, null, { condition: "moon_subject" });
+      const text = await getSettings("the moon", PRIME_GEAR);
+      for (const r of [chip, text]) {
+        expect(r.status === "ok" && r.aperture).toBe("f/11");
+        expect(r.status === "ok" && r.assumptions).not.toContain(DEEP_SKY_LIGHT_LINE);
+      }
+    });
   });
 
   it("brightness intent is applied once: moody and natural differ by exactly one stop", async () => {
