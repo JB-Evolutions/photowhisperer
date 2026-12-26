@@ -81,7 +81,7 @@ interface SessionViewProps {
   // Session-scoped condition selector, sent on every request.
   condition?: LightCondition | null;
   intent?: BrightnessIntent;
-  isoMode?: BodyProfile["isoMode"] | null;
+  body?: BodyProfile | null;
   // A clarification chip was tapped — AppShell mirrors it into the selector.
   onConditionChosen?: (condition: LightCondition) => void;
   onTryAnotherPhoto?: () => void;
@@ -117,7 +117,7 @@ const SessionView = forwardRef<SessionViewHandle, SessionViewProps>(
       onSessionIdChange,
       condition = null,
       intent = DEFAULT_INTENT,
-      isoMode = null,
+      body = null,
       onConditionChosen,
       onTryAnotherPhoto,
     },
@@ -512,7 +512,7 @@ const SessionView = forwardRef<SessionViewHandle, SessionViewProps>(
             <AssistantResponse
               key={i}
               response={msg.response}
-              isoMode={isoMode}
+              body={body}
               invalidCount={i === lastIndex ? invalidCount : undefined}
               retryCount={i === lastIndex ? retryCount : undefined}
               onRetry={i === lastIndex ? () => resendLast({ withPhoto: true }) : undefined}

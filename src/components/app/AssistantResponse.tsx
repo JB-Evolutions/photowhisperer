@@ -3,7 +3,8 @@
 // step 4: loading handled by session container
 import { useState } from "react";
 import type { BodyProfile } from "@/lib/contract/types";
-import SettingsCubes, { nudgedIso, type NudgeStops } from "@/components/app/SettingsCubes";
+import SettingsCubes from "@/components/app/SettingsCubes";
+import { nudgeBlockedReason, nudgedIso, type NudgeStops } from "@/components/app/isoNudge";
 import ResponsePanels from "@/components/app/ResponsePanels";
 import ResponseActions from "@/components/app/ResponseActions";
 import ClarificationCard from "@/components/app/ClarificationCard";
@@ -23,8 +24,9 @@ interface AssistantResponseProps {
   onSeeExamples?: () => void;
   retryCount?: number;
   invalidCount?: number;
-  // Words the shortfall line ("Locked at ISO 100, …"). null when unknown.
-  isoMode?: BodyProfile["isoMode"] | null;
+  // Words the shortfall line ("Locked at ISO 100, …") and limits the ISO nudge.
+  // null when unknown.
+  body?: BodyProfile | null;
   clarificationChips?: readonly ClarificationChip[];
   onChipSelect?: (chip: ClarificationChip) => void;
   onSendWithoutPhoto?: () => void;
@@ -39,7 +41,7 @@ export default function AssistantResponse({
   onSeeExamples,
   retryCount,
   invalidCount,
-  isoMode = null,
+  body = null,
   clarificationChips,
   onChipSelect,
   onSendWithoutPhoto,
@@ -50,13 +52,19 @@ export default function AssistantResponse({
   // above the switch — this component returns from every case branch below,
   // so a hook declared inside one branch would be conditional and violate
   // the rules of hooks whenever response.status differs between renders.
-  const [nudgeStops, setNudgeStops] = useState<NudgeStops>(0);
+  const [requestedNudge, setRequestedNudge] = useState<NudgeStops>(0);
 
   switch (response.status) {
     case "ok": {
       // ResponseActions' "Copy all" needs this same adjusted value, which is
       // why the nudge lives here rather than staying local to SettingsCubes.
-      const adjustedIso = nudgedIso(response.iso, nudgeStops);
+      // A nudge made before the profile loaded is dropped if the profile's
+      // limits turn out to rule it out.
+      const nudgeStops =
+        requestedNudge !== 0 && nudgeBlockedReason(response.iso, 0, requestedNudge, body) !== null
+          ? 0
+          : requestedNudge;
+      const adjustedIso = nudgedIso(response.iso, nudgeStops) ?? response.iso;
       const isoAdjusted = nudgeStops !== 0;
       return (
         <div data-shot="app-settings" className="flex flex-col gap-3">
@@ -66,12 +74,13 @@ export default function AssistantResponse({
             shutter_speed={response.shutter_speed}
             white_balance={response.white_balance}
             color_temperature={response.color_temperature}
+            body={body}
             nudgeStops={nudgeStops}
-            onNudgeStopsChange={setNudgeStops}
+            onNudgeStopsChange={setRequestedNudge}
           />
           <ResponsePanels
             scene_summary={response.scene_summary}
-            assumptions={responseAssumptions(response, isoMode)}
+            assumptions={responseAssumptions(response, body?.isoMode ?? null)}
             warnings={response.warnings}
           />
           <ResponseActions
