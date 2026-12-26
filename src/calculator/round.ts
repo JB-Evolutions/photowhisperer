@@ -23,6 +23,11 @@ function stepAtOrBelow(steps: readonly number[], value: number): number {
   return value;
 }
 
+// The slowest camera shutter speed that is no slower than seconds.
+export function cameraShutterAtOrBelow(seconds: number): number {
+  return stepAtOrBelow(CAMERA_SHUTTER_STEPS_S, seconds);
+}
+
 // Converts solveExposure's exact values into settings a camera can dial in.
 // Presentation layer only — solveExposure stays unrounded. Every value rounds
 // in its safe direction:
@@ -41,7 +46,7 @@ function stepAtOrBelow(steps: readonly number[], value: number): number {
 // rounding itself in isolation.
 export function roundToCameraSteps(s: ExposureSolution, isoCeiling: number): ExposureSolution {
   const aperture = s.aperture == null ? null : stepAtOrAbove(CAMERA_APERTURE_STEPS, s.aperture);
-  const shutterS = stepAtOrBelow(CAMERA_SHUTTER_STEPS_S, s.shutterS);
+  const shutterS = cameraShutterAtOrBelow(s.shutterS);
   const iso = Math.min(stepAtOrAbove(CAMERA_ISO_STEPS, s.iso), isoCeiling);
 
   // Exposure ∝ shutter × ISO / N². Positive = light lost by rounding. A null

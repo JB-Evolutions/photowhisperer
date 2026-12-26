@@ -15,6 +15,14 @@ export const WB_COLOR_TEMP: Record<WhiteBalance, number | null> = {
 // term no longer applies.
 export const TRIPOD_LONG_EXPOSURE_LIMIT_S = 30;
 
+// The 500 rule: 500 / full-frame-equivalent focal length (mm) is the longest
+// exposure, in seconds, before stars visibly trail. Used by starTrail.ts.
+export const STAR_TRAIL_RULE = 500;
+
+// Focal length assumed for a deep_sky shot that states none, as a full-frame
+// equivalent. The usual Milky Way lens; everything else assumes a normal one.
+export const DEEP_SKY_ASSUMED_FOCAL_FF_MM = 24;
+
 // Slowest shutter that keeps each contract SubjectMotion sharp, used by
 // computeShutterFloor in shutterFloor.ts. "static" has nothing to freeze, so
 // it has no entry.

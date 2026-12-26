@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { roundToCameraSteps } from "../round";
 import { solveExposure } from "../ladder";
+import type { AnchoredOpts } from "../anchored";
 import {
   CAMERA_APERTURE_STEPS,
   CAMERA_ISO_STEPS,
@@ -125,9 +126,17 @@ describe("roundToCameraSteps — safe direction holds for every solveExposure ou
   it("aperture never wider, shutter never below the floor, ISO never lower, all on camera steps", () => {
     // The anchored solve only returns a null aperture for a "widest" preset on
     // an unknown lens, so the sweep also runs deep_sky to keep that branch hit.
+    // deep_sky runs twice: once at the preset's own EV, once keeping each light's
+    // EV as a measured photo does, so bright skies go through it too.
     let count = 0;
     let nullApertures = 0;
-    for (const opts of [LIVE, { ...LIVE, preset: "deep_sky" as const }])
+    let atStarLimit = 0;
+    const sweepOpts: AnchoredOpts[] = [
+      LIVE,
+      { ...LIVE, preset: "deep_sky" },
+      { ...LIVE, preset: "deep_sky", sceneEvMeasured: true },
+    ];
+    for (const opts of sweepOpts)
     for (const light of lights) for (const intent of intents) for (const motion of motions)
       for (const support of supports) for (const body of bodies) for (const lens of lenses)
         for (const focalMm of [18, 35, 55]) {
@@ -144,6 +153,13 @@ describe("roundToCameraSteps — safe direction holds for every solveExposure ou
           expect(r.shutterS).toBeLessThanOrEqual(exact.floor.floorS * (1 + 1e-9));
           expect(r.shutterS).toBeLessThanOrEqual(exact.shutterS * (1 + 1e-9));
           expect(CAMERA_SHUTTER_STEPS_S).toContain(r.shutterS);
+          if (opts.preset === "deep_sky") {
+            // The 500 rule restated from the brief, not read from the solver.
+            const maxShutter = Math.min(30, 500 / (focalMm * (body.cropFactor ?? 1)));
+            expect(exact.shutterS).toBeLessThanOrEqual(maxShutter);
+            expect(r.shutterS).toBeLessThanOrEqual(maxShutter);
+            if (exact.floor.setBy === "star_trail" && r.shutterS === exact.floor.floorS) atStarLimit++;
+          }
           // Same 1e-9 relative tolerance round.ts uses to treat a value as already
           // on a step: the anchored solve returns float ISO (4000.000000000001),
           // which rounds to the 4000 step rather than up to 5000.
@@ -154,6 +170,8 @@ describe("roundToCameraSteps — safe direction holds for every solveExposure ou
         }
     expect(count).toBeGreaterThan(0);
     expect(nullApertures).toBeGreaterThan(0);
+    // The limit has to bind somewhere, or the check above proves nothing.
+    expect(atStarLimit).toBeGreaterThan(0);
   });
 });
 

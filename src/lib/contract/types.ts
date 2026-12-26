@@ -77,7 +77,7 @@ export const INTENT_STOPS: Record<BrightnessIntent, number> = {
 
 export type ShutterFloor = {
   floorS: number;
-  setBy: "reciprocal" | "stabilised" | "subject_motion" | "tripod" | "beginner_floor";
+  setBy: "reciprocal" | "stabilised" | "subject_motion" | "tripod" | "beginner_floor" | "star_trail";
   explain: string;                // one user-facing line, always populated
 };
 
@@ -111,10 +111,17 @@ export const APERTURE_PRESET_F: Record<AperturePreset, number | "widest"> = {
 
 export const PRESET_SCENE_EV: Partial<Record<AperturePreset, number>> = {
   moon: LIGHT_CONDITION_EV.moon_subject,
+  // Dark-site Milky Way. f/2.8, 25s, ISO 3200 is
+  // log2(2.8² / 25) − log2(3200 / 100) = −1.67 − 5 = −6.67, taken to the whole
+  // stop like every other entry.
+  deep_sky: -7,
 };
-// The moon's own brightness, not the ambient night. When a preset has an
-// entry here it REPLACES scene_ev in the solve. Read from LIGHT_CONDITION_EV,
-// never restated, so scene light keeps one source of truth.
+// The subject's own brightness, not the ambient night. When a preset has an
+// entry here it REPLACES scene_ev in the solve, unless the caller says
+// scene_ev was measured (AnchoredOpts.sceneEvMeasured). The moon is read from
+// LIGHT_CONDITION_EV, never restated, so scene light keeps one source of
+// truth. deep_sky has no light condition to read: it is a kind of shot, not a
+// light the user can pick, so its value lives here.
 
 export const APERTURE_NARROWEST_F = 22;   // LensProfile has no narrow limit
 export const SHUTTER_FASTEST_S = 1 / 8000;

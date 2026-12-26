@@ -18,6 +18,7 @@ import { apertureAtFocal } from "../lib/lens/parse";
 import { UNKNOWN_LENS_NOTIONAL_APERTURE } from "./constants";
 import { formatAperture } from "./format";
 import { computeShutterFloor, describeShutter } from "./shutterFloor";
+import { withStarTrailLimit } from "./starTrail";
 
 const EPSILON = 1e-9;
 
@@ -37,7 +38,13 @@ export function resolveIsoCeiling(body: BodyProfile): number {
   return Math.max(body.isoBase, effectiveIsoCeiling(body));
 }
 
-export type AnchoredOpts = { style: ShootingStyle; preset?: AperturePreset };
+export type AnchoredOpts = {
+  style: ShootingStyle;
+  preset?: AperturePreset;
+  // sceneEv came from a photo's own metering. A preset's EV is a stand-in for
+  // light nobody measured, so it doesn't replace one that was.
+  sceneEvMeasured?: boolean;
+};
 
 type SolveArgs = {
   sceneEv: number;
@@ -72,14 +79,16 @@ function isoText(iso: number): string {
 // stops; raising ISO I → I' gains log2(I'/I).
 export function solveAnchored(args: SolveArgs, opts: AnchoredOpts): ExposureSolution {
   const { intent, focalMm, body, lens } = args;
-  const { style, preset } = opts;
+  const { style, preset, sceneEvMeasured = false } = opts;
   const ladderTrace: string[] = [];
   const escalations: string[] = [];
 
   // a. Target, fixed before the solve. A preset with its own subject EV (the
-  //    moon) replaces the ambient scene EV. Intent is applied here and never
-  //    revisited, so moody can't explain away a shortfall.
-  const baseEv = (preset !== undefined ? PRESET_SCENE_EV[preset] : undefined) ?? args.sceneEv;
+  //    moon, the deep sky) replaces an ambient scene EV that wasn't measured.
+  //    Intent is applied here and never revisited, so moody can't explain
+  //    away a shortfall.
+  const presetEv = preset !== undefined && !sceneEvMeasured ? PRESET_SCENE_EV[preset] : undefined;
+  const baseEv = presetEv ?? args.sceneEv;
   const targetEv = baseEv - INTENT_STOPS[intent];
 
   // b. Aperture anchor. null means only "widest your lens allows". An unknown
@@ -124,8 +133,12 @@ export function solveAnchored(args: SolveArgs, opts: AnchoredOpts): ExposureSolu
   const isoStart = iso;
   const softMax = Math.max(iso, Math.min(style.isoSoftMax, ceiling));
 
-  // d. Shutter is the consequence of the anchors.
-  const floor = computeShutterFloor(args, style);
+  // d. Shutter is the consequence of the anchors. Stars move, so deep_sky also
+  //    stops at the 500 rule. That makes its order: widest aperture, shutter up
+  //    to the limit, ISO up to the ceiling, then a shortfall.
+  const baseFloor = computeShutterFloor(args, style);
+  const floor =
+    preset === "deep_sky" ? withStarTrailLimit(baseFloor, focalMm, body.cropFactor ?? 1) : baseFloor;
   const shutterFor = () => ((aperture * aperture) / 2 ** targetEv) * (100 / iso);
   const neededS = shutterFor();
 

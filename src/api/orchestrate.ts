@@ -2,9 +2,10 @@ import { APIError } from "@anthropic-ai/sdk";
 import { callClassifier } from "./classifier";
 import { solveExposure } from "../calculator/ladder";
 import { roundToCameraSteps } from "../calculator/round";
-import { WB_COLOR_TEMP } from "../calculator/constants";
+import { DEEP_SKY_ASSUMED_FOCAL_FF_MM, WB_COLOR_TEMP } from "../calculator/constants";
 import { formatAperture, formatShutter } from "../calculator/format";
 import { describeShutter } from "../calculator/shutterFloor";
+import { starTrailReason } from "../calculator/starTrail";
 import type { WhiteBalance } from "../calculator/types";
 import {
   effectiveIsoCeiling,
@@ -72,6 +73,12 @@ export const CLARIFICATION_QUESTION =
 // kept after sending, so the way there is a resend with the Light selector set.
 export const MOON_CHIP_HINT =
   'Looks like the moon. For moon settings (f/11), send the photo again with Light set to "The moon itself".';
+
+// Replaces whatever the light was read as when the deep_sky preset's own EV
+// takes over, so the card never names a light the solve didn't use. One EV
+// covers every night sky, and the brighter ones need saying.
+export const DEEP_SKY_LIGHT_LINE =
+  "Light set for the Milky Way under a dark sky, not measured — moonlight, city glow or an aurora is brighter, so lower ISO if the sky washes out.";
 
 export const HIGHLIGHT_WARNING =
   "Bright light sources in frame (lamps, windows, or signs) will clip before the rest of the scene is exposed. Shoot RAW and expose for the highlights, or bracket.";
@@ -371,11 +378,13 @@ function lensNoteText(note: LensNote, apertureShownAsWidest: boolean): string {
 
 function chooseLens(
   gear: GearProfile,
-  statedFocal: number | null
+  statedFocal: number | null,
+  // Full-frame focal length to assume when none is stated.
+  assumedFocalFfMm: number = NORMAL_FOCAL_FF_MM
 ): { lens: LensProfile; focalMm: number; assumptions: LensNote[] } {
   const { body, lenses } = gear;
   const assumptions: LensNote[] = [];
-  const normalFocal = Math.round(NORMAL_FOCAL_FF_MM / (body.cropFactor ?? 1));
+  const assumedFocal = Math.round(assumedFocalFfMm / (body.cropFactor ?? 1));
 
   if (statedFocal !== null) {
     const covering = lenses.filter(
@@ -408,16 +417,16 @@ function chooseLens(
   }
 
   if (lenses.length === 0) {
-    assumptions.push({ text: `Assumed ${normalFocal}mm (focal length not specified)`, widestSuffix: false });
+    assumptions.push({ text: `Assumed ${assumedFocal}mm (focal length not specified)`, widestSuffix: false });
     assumptions.push({ text: "No lens in your camera profile", widestSuffix: true });
-    return { lens: UNKNOWN_LENS, focalMm: normalFocal, assumptions };
+    return { lens: UNKNOWN_LENS, focalMm: assumedFocal, assumptions };
   }
 
   const lens = lenses.find((l) => l.focalMinMm !== null && l.focalMaxMm !== null) ?? lenses[0];
   const focalMm =
     lens.focalMinMm !== null && lens.focalMaxMm !== null
-      ? Math.min(Math.max(normalFocal, lens.focalMinMm), lens.focalMaxMm)
-      : normalFocal;
+      ? Math.min(Math.max(assumedFocal, lens.focalMinMm), lens.focalMaxMm)
+      : assumedFocal;
   assumptions.push({ text: `Assumed ${focalMm}mm on your ${lens.label} (focal length not specified)`, widestSuffix: false });
   if (apertureAtFocal(lens, focalMm) === null) {
     assumptions.push({ text: `Couldn't read the aperture of "${lens.label}"`, widestSuffix: true });
@@ -432,6 +441,8 @@ const DEFAULTED_ASSUMPTION_TEXT: Record<string, string> = {
   support: "Assumed handheld (support not specified).",
   white_balance: "Assumed auto white balance (lighting colour not specified).",
 };
+
+const DEEP_SKY_TRIPOD_ASSUMPTION = "Assumed a tripod. Handheld won't work for the night sky.";
 
 function shortfallLine(
   stops: number,
@@ -454,6 +465,14 @@ function shortfallLine(
 
 export function apertureUnverifiedLine(aperture: number): string {
   return `We couldn't confirm your lens opens to ${formatAperture(aperture)}. If it doesn't, use its widest setting and raise ISO to match.`;
+}
+
+export function focalUnverifiedLine(focalFfMm: number): string {
+  return `Focal length unverified — the star-trail limit assumes ${focalFfMm}mm full-frame equivalent. If yours is longer, use a shorter shutter: 500 ÷ your full-frame focal length, in seconds.`;
+}
+
+function starTrailLine(shutterS: number, focalMm: number, cropFactor: number): string {
+  return `Shutter capped at ${describeShutter(shutterS)} (${starTrailReason(focalMm, cropFactor)}) — stars may look slightly elongated at 100% on high-res sensors.`;
 }
 
 // Whether a photo with a measured EV is of the moon itself:
@@ -504,7 +523,18 @@ function solveAndFormat(args: {
 }): OrchestrateResult {
   const { scene, sceneEv, lightCondition, intent, gear, lightAssumptions } = args;
   const { body } = gear;
-  const { lens, focalMm, assumptions: lensNotes } = chooseLens(gear, scene.focal_length_mm);
+  const preset = presetFor(lightCondition, scene.shot_preset);
+  const deepSky = preset === "deep_sky";
+  const { lens, focalMm, assumptions: lensNotes } = chooseLens(
+    gear,
+    scene.focal_length_mm,
+    deepSky ? DEEP_SKY_ASSUMED_FOCAL_FF_MM : undefined
+  );
+  const cropFactor = body.cropFactor ?? 1;
+  // The classifier returns "handheld" both when it was stated and when nothing
+  // was; only the second lists "support" in defaulted. Stated handheld stands.
+  const assumeTripod = deepSky && scene.defaulted.includes("support");
+  const support: Support = assumeTripod ? "tripod" : scene.support;
 
   // Intent is applied once, inside the solve (anchored.ts, step a): sceneEv
   // goes in untouched and nothing here or in rounding shifts it again.
@@ -516,11 +546,13 @@ function solveAndFormat(args: {
       body,
       lens,
       motion: scene.motion,
-      support: scene.support,
+      support,
     },
     {
       style: resolveShootingStyle(gear, body),
-      preset: presetFor(lightCondition, scene.shot_preset),
+      preset,
+      // No condition behind the EV means the photo's own metering is.
+      sceneEvMeasured: lightCondition === null,
     }
   );
   // Rounded BEFORE anything reaches the response: the user dials camera steps.
@@ -529,15 +561,27 @@ function solveAndFormat(args: {
 
   const assumptions: string[] = [...lightAssumptions];
   for (const field of scene.defaulted) {
-    const text = DEFAULTED_ASSUMPTION_TEXT[field];
+    const text =
+      field === "support" && assumeTripod
+        ? DEEP_SKY_TRIPOD_ASSUMPTION
+        : DEFAULTED_ASSUMPTION_TEXT[field];
     if (text) assumptions.push(text);
   }
   assumptions.push(...lensNotes.map((note) => lensNoteText(note, rounded.aperture === null)));
+  if (deepSky && scene.focal_length_mm === null) {
+    assumptions.push(focalUnverifiedLine(Math.round(focalMm * cropFactor)));
+  }
   if (body.cropFactor === null) {
     assumptions.push("Assumed a full-frame sensor (crop factor not set in your camera profile).");
   }
-  if (scene.support === "handheld" && lens !== UNKNOWN_LENS && lens.stabilised === null && !body.ibisStops) {
+  if (support === "handheld" && lens !== UNKNOWN_LENS && lens.stabilised === null && !body.ibisStops) {
     assumptions.push(`Stabilisation of "${lens.label}" unknown — assumed none for the shutter floor.`);
+  }
+
+  // Only when the star-trail limit is what stopped the shutter: not handheld,
+  // where a faster floor did, nor under a sky bright enough to need less.
+  if (raw.floor.setBy === "star_trail" && rounded.shutterS === raw.floor.floorS) {
+    assumptions.push(starTrailLine(rounded.shutterS, focalMm, cropFactor));
   }
 
   // A raw shortfall is a real limit, and so is light the ISO ceiling refuses to
@@ -712,7 +756,8 @@ export async function getSettings(
       lightAssumptions.push(
         `Light read as ${CONDITION_LABEL[condition]} from "${inferred.token}".`
       );
-    } else if (!clarificationUsed) {
+    } else if (!clarificationUsed && scene.shot_preset !== "deep_sky") {
+      // The deep sky brings its own EV (below), so there is nothing to ask.
       return { status: "clarification_required", question: CLARIFICATION_QUESTION };
     } else {
       condition = fallbackCondition(conditions);
@@ -722,6 +767,12 @@ export async function getSettings(
     }
     sceneEv = LIGHT_CONDITION_EV[condition];
     lightCondition = condition;
+  }
+  // The solver swaps in the preset's EV here (PRESET_SCENE_EV); say so in place
+  // of the light it replaced. A measured EV has no lightCondition and is kept.
+  if (lightCondition !== null && presetFor(lightCondition, scene.shot_preset) === "deep_sky") {
+    lightAssumptions.length = 0;
+    lightAssumptions.push(DEEP_SKY_LIGHT_LINE);
   }
   scene.scene_ev = sceneEv;
 
