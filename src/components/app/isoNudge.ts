@@ -23,7 +23,7 @@ export function nudgedIso(iso: number, stops: NudgeStops): number | null {
 }
 
 // Why the nudge can't move one more stop in `direction` from where it is, as
-// the button's label, or null when it can. body null: the profile is missing or
+// the button's label and the cube's caption, or null when it can. body null: the profile is missing or
 // not loaded, so the defaults the solve would use apply.
 export function nudgeBlockedReason(
   iso: number,
@@ -31,11 +31,11 @@ export function nudgeBlockedReason(
   direction: 1 | -1,
   body: BodyProfile | null,
 ): string | null {
-  const ceiling = body ? effectiveIsoCeiling(body) : DEFAULT_ISO_CEILING;
-  if (body?.isoMode === "locked") return `ISO locked at ${ceiling}`;
+  if (body?.isoMode === "locked") return "ISO is locked in your camera settings";
 
   const brighter = direction === 1;
   const word = brighter ? "brighter" : "darker";
+  const ceiling = body ? effectiveIsoCeiling(body) : DEFAULT_ISO_CEILING;
   const limit = brighter ? ceiling : (body?.isoBase ?? DEFAULT_ISO_BASE);
   const limitText = `${brighter ? "ISO ceiling" : "base ISO"} (${limit})`;
   const past = (value: number) => (brighter ? value > limit : value < limit);
@@ -48,6 +48,6 @@ export function nudgeBlockedReason(
   if (next === undefined) return `Already one stop ${word}`;
   const target = nudgedIso(iso, next);
   if (target === null) return `No standard ISO one stop ${word}`;
-  if (past(target)) return `One stop ${word} is ${brighter ? "above" : "below"} ${limitText}`;
+  if (past(target)) return `Within a stop of ${limitText}`;
   return null;
 }

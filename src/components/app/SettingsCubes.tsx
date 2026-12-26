@@ -157,6 +157,8 @@ export default function SettingsCubes({
   const isoAdjusted = nudgeStops !== 0;
   const minusBlocked = nudgeBlockedReason(iso, nudgeStops, -1, body);
   const plusBlocked = nudgeBlockedReason(iso, nudgeStops, 1, body);
+  // Both directions share one line; a locked ISO blocks both for one reason.
+  const blockedCaption = [...new Set([minusBlocked, plusBlocked])].filter(Boolean).join(" · ");
 
   function stepNudge(delta: 1 | -1) {
     const idx = NUDGE_STOPS.indexOf(nudgeStops);
@@ -256,6 +258,13 @@ export default function SettingsCubes({
           </button>
         </div>
       </div>
+
+      {/* Why a nudge direction is disabled, visible without hover. Its own grid
+          row directly under the ISO cube: wide enough for one line, and always
+          rendered at one line's height so nothing moves when it fills. */}
+      <p className={`${hintClass} col-span-full row-start-2 -mt-1.5 h-[1.5em] truncate px-1`}>
+        {blockedCaption}
+      </p>
 
       {/* Aperture: "f/" slightly smaller + number large */}
       {aperture === null ? (

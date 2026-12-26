@@ -17,6 +17,7 @@ vi.mock("next/navigation", () => ({
 
 const BRIGHTER = "one stop brighter";
 const DARKER = "one stop darker";
+const LOCKED = "ISO is locked in your camera settings";
 
 const AUTO: BodyProfile = {
   label: "",
@@ -167,7 +168,7 @@ describe("ISO nudge — limits", () => {
 
   it("a whole stop that would overshoot the ceiling is disabled, not shortened", () => {
     render(card(5000, AUTO));
-    expectBlocked("One stop brighter is above ISO ceiling (6400)");
+    expectBlocked("Within a stop of ISO ceiling (6400)");
   });
 
   it("at base ISO, only darker is disabled", () => {
@@ -178,7 +179,7 @@ describe("ISO nudge — limits", () => {
 
   it("a whole stop that would undershoot base ISO is disabled", () => {
     render(card(160, AUTO));
-    expectBlocked("One stop darker is below base ISO (100)");
+    expectBlocked("Within a stop of base ISO (100)");
   });
 
   it("the camera's own base ISO is used, not 100", () => {
@@ -192,7 +193,7 @@ describe("ISO nudge — limits", () => {
 
   it("a locked ISO can't be nudged either way", () => {
     render(card(400, { ...AUTO, isoMode: "locked", isoValue: 400 }));
-    const locked = screen.getAllByRole("button", { name: "ISO locked at 400" }) as HTMLButtonElement[];
+    const locked = screen.getAllByRole("button", { name: LOCKED }) as HTMLButtonElement[];
     expect(locked.map((el) => el.disabled)).toEqual([true, true]);
   });
 
@@ -208,6 +209,40 @@ describe("ISO nudge — limits", () => {
     rerender(card(3200, capped(3200)));
     expectIso(3200);
     expectBlocked("At ISO ceiling (3200)");
+  });
+});
+
+describe("ISO nudge — the reason shows as a caption under the cube", () => {
+  // Every reason a direction can be disabled for. The cube itself says "ISO".
+  const ANY_REASON = /ISO ceiling|base ISO|ISO is locked|Already one stop|No standard ISO/;
+  const captions = () => screen.queryAllByText(ANY_REASON).map((el) => el.textContent);
+
+  it.each([
+    ["at the ceiling", 6400, AUTO, "At ISO ceiling (6400)"],
+    ["at the user's own ceiling", 3200, capped(3200), "At ISO ceiling (3200)"],
+    ["at base", 100, AUTO, "At base ISO (100)"],
+    ["at the camera's own base", 200, { ...AUTO, isoBase: 200 }, "At base ISO (200)"],
+    ["within a stop of the ceiling", 5000, AUTO, "Within a stop of ISO ceiling (6400)"],
+    ["within a stop of the user's own ceiling", 10000, capped(12800), "Within a stop of ISO ceiling (12800)"],
+    ["within a stop of base", 160, AUTO, "Within a stop of base ISO (100)"],
+    ["locked, shown once for both directions", 400, { ...AUTO, isoMode: "locked" as const, isoValue: 400 }, LOCKED],
+  ])("%s", (_name, iso, body, reason) => {
+    render(card(iso, body));
+    expect(captions()).toEqual([reason]);
+  });
+
+  it("is absent when both directions are enabled, and comes and goes with the nudge", () => {
+    render(card(3200, AUTO));
+    expect(captions()).toEqual([]);
+    click(BRIGHTER);
+    expect(captions()).toEqual(["At ISO ceiling (6400)"]);
+    click(DARKER);
+    expect(captions()).toEqual([]);
+  });
+
+  it("gives both reasons, darker first, when they differ", () => {
+    render(card(125, capped(200)));
+    expect(captions()).toEqual(["Within a stop of base ISO (100) · Within a stop of ISO ceiling (200)"]);
   });
 });
 
